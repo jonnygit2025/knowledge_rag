@@ -11,6 +11,9 @@ x-app: &app
   volumes:
     - ./config.yaml:/app/config.yaml
     - ./data:/app/data
+    - ${LIBRARY_HOST_DIR:-./data/libri}:/app/data/libri:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
 
 services:
   postgres:

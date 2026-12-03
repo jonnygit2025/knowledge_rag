@@ -27,7 +27,8 @@ from knowledge_rag.models import (
     Video,
     now,
 )
-from knowledge_rag.providers import Providers
+from knowledge_rag.providers import Providers, month_spend
+from knowledge_rag.radar import item_counts, radar_rows
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.vectors import VectorIndex
 
@@ -65,21 +66,24 @@ def main():
     st.title("Knowledge RAG")
     st.caption("Archivio personale con versioni, grafi documentali e fonti verificabili")
     page = st.sidebar.radio(
-        "Apri", ["Novità", "Archivio", "Grafo", "Chat", "Elaborazioni", "Configurazione"]
+        "Apri",
+        ["Radar", "Novità", "Archivio", "Grafo", "Chat", "Elaborazioni", "Configurazione"],
     )
     st.sidebar.caption("PostgreSQL: dati canonici · Qdrant: indice ricostruibile")
     if cfg.embedding_provider == "demo":
         st.sidebar.info(
             "Modalità demo: vettori deterministici e passaggi citati. Nessuna chiamata a pagamento."
         )
-    if st.sidebar.button("Aggiorna canali"):
+    if st.sidebar.button("Aggiorna fonti"):
         with factory.begin() as session:
             job = enqueue_sync(session, cfg)
             st.sidebar.success(f"Aggiornamento: {job.state}")
     if st.sidebar.button("Ricarica vista"):
         st.rerun()
     with factory() as session:
-        if page == "Novità":
+        if page == "Radar":
+            radar_view(session, cfg)
+        elif page == "Novità":
             news(session, cfg)
         elif page == "Archivio":
             archive(session, cfg, factory)
@@ -91,6 +95,86 @@ def main():
             jobs_view(session, factory)
         else:
             configuration(session, cfg)
+
+
+KIND_LABELS = {
+    "video": "Video",
+    "article": "Articolo",
+    "newsletter_story": "Newsletter",
+}
+NOVELTY_LABELS = {
+    "announcement": "🆕 Annuncio",
+    "update": "🔄 Aggiornamento",
+    "tutorial": "🛠️ Tutorial",
+    "analysis": "🔍 Analisi",
+    "opinion": "💬 Opinione",
+    "other": "• Altro",
+}
+
+
+def radar_view(session, cfg):
+    st.subheader("Radar delle novità")
+    counts = item_counts(session)
+    columns = st.columns(5)
+    for column, (label, key) in zip(
+        columns,
+        [
+            ("Arricchiti", "enriched"),
+            ("In coda", "new"),
+            ("Filtrati", "filtered"),
+            ("Errori", "error"),
+            ("Biblioteca", "reference"),
+        ],
+        strict=True,
+    ):
+        column.metric(label, counts.get(key, 0))
+    if cfg.llm_provider == "none" or not cfg.llm_model:
+        st.info(
+            "LLM non configurato: gli elementi vengono raccolti ma non analizzati. "
+            "Imposta LLM_PROVIDER, LLM_MODEL e la chiave nel file .env."
+        )
+    left, middle, right = st.columns(3)
+    days = left.selectbox(
+        "Periodo", [1, 3, 7, 14, 30], index=2, format_func=lambda d: f"{d} giorni"
+    )
+    min_relevance = middle.slider("Rilevanza minima", 0.0, 1.0, 0.0, 0.05)
+    kinds = right.multiselect(
+        "Tipo", list(KIND_LABELS), format_func=lambda k: KIND_LABELS[k], default=[]
+    )
+    only_new = st.checkbox("Solo annunci di novità", value=False)
+    rows = radar_rows(session, days, min_relevance, kinds or None)
+    if only_new:
+        rows = [r for r in rows if r[1].novelty in ("announcement", "update")]
+    if not rows:
+        st.write("Nessun elemento analizzato nel periodo selezionato.")
+    for item, enrichment in rows:
+        with st.container(border=True):
+            st.markdown(f"**{item.title}**")
+            st.caption(
+                f"{KIND_LABELS.get(item.kind, item.kind)} · {item.source_name} · "
+                f"pubblicato {local(item.published_at)} · "
+                f"{NOVELTY_LABELS.get(enrichment.novelty, enrichment.novelty)} · "
+                f"rilevanza {enrichment.relevance:.2f}"
+            )
+            st.write(enrichment.summary)
+            if enrichment.topics:
+                st.caption("Argomenti: " + ", ".join(enrichment.topics))
+            if enrichment.entities:
+                st.caption(
+                    "Entità: "
+                    + ", ".join(
+                        f"[{e['name']}]({e['url']})" if e.get("url") else e["name"]
+                        for e in enrichment.entities[:10]
+                    )
+                )
+            if enrichment.relevance_reason:
+                st.caption(f"Perché: {enrichment.relevance_reason}")
+            if item.url:
+                st.markdown(f"[Apri la fonte]({item.url})")
+    st.caption(
+        "Riassunti, argomenti e rilevanza sono interpretazioni del modello, non parole della fonte. "
+        "Una fonte nuova può parlare di una tecnologia già esistente."
+    )
 
 
 def news(session, cfg):
@@ -418,11 +502,19 @@ def configuration(session, cfg):
             cfg.config_file.write_text(
                 yaml.safe_dump(parsed, allow_unicode=True, sort_keys=False), encoding="utf-8"
             )
-            st.success("Salvata. Premi Aggiorna canali per avviare un aggiornamento.")
+            st.success("Salvata. Premi Aggiorna fonti per avviare un aggiornamento.")
         except (ValueError, yaml.YAMLError, OSError) as exc:
             st.error(str(exc))
     st.write(f"Embedding: {cfg.embedding_provider} · Namespace: {cfg.namespace}")
-    st.write(f"Limite di chiamate provider al giorno (UTC): {cfg.max_paid_calls_per_day}")
+    st.write(
+        f"LLM: {cfg.llm_provider} · modello: {cfg.llm_model or '—'} · "
+        f"limite chiamate/giorno: {cfg.max_paid_calls_per_day or 'nessuno'}"
+    )
+    spent = month_spend(session)
+    budget = cfg.monthly_budget_eur
+    st.metric("Spesa del mese (stima prudente)", f"{spent:.4f} €", help=f"Tetto: {budget:.2f} €")
+    if budget:
+        st.progress(min(1.0, spent / budget), text=f"{spent:.2f} € di {budget:.2f} €")
     calls = session.scalars(
         select(ProviderCall).order_by(ProviderCall.created_at.desc()).limit(100)
     ).all()
@@ -433,6 +525,8 @@ def configuration(session, cfg):
                 "Modello": c.model,
                 "Stato": c.state,
                 "Data": local(c.created_at),
+                "Scopo": c.purpose or "",
+                "Costo €": round(c.cost_eur or 0, 5),
                 "Uso dichiarato dal provider": str(c.usage or {}),
             }
             for c in calls
@@ -440,7 +534,8 @@ def configuration(session, cfg):
         hide_index=True,
     )
     st.caption(
-        "Il limite conta le chiamate, comprese quelle fallite. Non è un limite monetario; i costi non sono stimati."
+        "Il costo usa i token dichiarati dal provider e i prezzi in config.yaml (1 USD contato come "
+        "1 EUR per prudenza). Le chiamate fallite con esito incerto restano conteggiate alla stima."
     )
 
 

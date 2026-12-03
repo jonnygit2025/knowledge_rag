@@ -1,9 +1,12 @@
-# Inserire UC... oppure @handle. Nessun canale personale è preconfigurato.
+# Copiare in config.yaml (non versionato). Nessun canale personale è preconfigurato qui.
+
+# --- YouTube: @handle oppure ID UC... ; `since` (AAAA-MM-GG) sostituisce la finestra iniziale.
 channels: []
 # Esempio:
 # channels:
 #   - reference: "@nomecanale"
-#     enabled: true
+#   - reference: "UCxxxxxxxxxxxxxxxxxxxxxx"
+#     since: "2026-01-01"
 languages: [it, en]
 initial_days: 30
 initial_max_videos: 10
@@ -11,5 +14,40 @@ include_live: false
 # Gli Shorts sono inclusi: la durata da sola non è una classificazione affidabile.
 fetch_external: false
 max_external_links: 5
+
+# --- Feed RSS/Atom. format: tldr = ogni voce è un numero da dividere in notizie.
+feeds: []
+# Esempio:
+# feeds:
+#   - name: TLDR AI
+#     url: https://tldr.tech/api/rss/ai
+#     format: tldr
+#   - name: AlphaSignal
+#     url: https://alphasignal.ai/feed.xml
+
+# --- Biblioteca personale (montata in /app/data/libri, vedi LIBRARY_HOST_DIR in .env).
+library:
+  enabled: false
+  path: /app/data/libri
+  exclude_dirs: []
+
+# --- Interessi: guidano la rilevanza e il pre-filtro gratuito prima delle chiamate LLM.
+interests:
+  topics: [AI, agenti, LLM, RAG, ingegneria del software, robotica]
+  # Se non vuoto, articoli e notizie senza nessuna di queste parole non vengono analizzati.
+  keywords: []
+  exclude: []
+  # I video vengono sempre analizzati (i canali sono scelti a mano).
+  always_enrich_kinds: [video]
+
+enrichment:
+  enabled: true
+  min_chars: 80
+  max_output_tokens: 700
+
+# Prezzi in USD per milione di token. claude-haiku-5-5, sonnet e opus 5.5 sono già inclusi.
+# Per un modello aziendale/locale: input 0 e output 0.
+pricing: {}
+
 # Solo sostituzioni esatte e approvate dall'utente. Nessuna riscrittura LLM automatica.
 glossary: {}

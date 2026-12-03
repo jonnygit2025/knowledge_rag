@@ -48,8 +48,17 @@ def factory(request):
 
 @pytest.fixture()
 def cfg(tmp_path):
+    # Pin every provider setting: tests must never inherit real keys or budgets from the
+    # environment (e.g. when run inside the worker container with the user's .env).
     return Settings(
         _env_file=None,
+        embedding_provider="demo",
+        llm_provider="none",
+        anthropic_api_key="",
+        provider_api_key="",
+        youtube_api_key="",
+        monthly_budget_eur=0,
+        max_paid_calls_per_day=0,
         startup_sync=False,
         config_file=tmp_path / "config.yaml",
         export_dir=tmp_path / "exports",

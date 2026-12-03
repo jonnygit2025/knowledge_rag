@@ -27,6 +27,79 @@ Provare:
 
 Il primo build scarica dipendenze e immagini. Gli export si trovano in `data/exports`; gli originali e gli audit restano nel database. Con la configurazione iniziale non vengono fatte chiamate YouTube o provider a pagamento. Il worker si avvia separatamente dalla UI: un refresh Streamlit non crea aggiornamenti automatici duplicati.
 
+## Radar delle novità (v2, fase 1)
+
+La direzione v2 è descritta in [docs/SPECIFICA_V2.md](docs/SPECIFICA_V2.md). La fase 1 aggiunge:
+
+- **Fonti**: canali YouTube con data minima per canale (`since`), feed RSS/Atom (AlphaSignal, Medium per tag), numeri di newsletter divisi in singole notizie (`format: tldr`), biblioteca personale di note `.md`/`.txt`.
+- **Elementi** (`items`): l'unità di notizia (video, articolo, notizia di newsletter). La biblioteca è solo riferimento: ricercabile, mai inviata all'LLM.
+- **Arricchimento** con LLM (Anthropic o endpoint OpenAI-compatible): riassunto in italiano, tipo di novità, argomenti, entità, rilevanza rispetto agli interessi. Le interpretazioni sono separate dal testo della fonte.
+- **Budget in euro**: ogni chiamata è prenotata con una stima prudente prima dell'invio e poi registrata con i token dichiarati dal provider. Superato il tetto mensile l'arricchimento si ferma; gli elementi restano in coda.
+- **Embedding locali** (es. Qwen3-Embedding con Ollama): gratuiti, non contano nel budget.
+- Pagina **Radar** nella UI e comandi `radar`, `enrich`, `library`, `costs`, `reset-items`.
+
+PDF della biblioteca, eventi, digest settimanale, server MCP e avvisi email sono le fasi successive.
+
+### Configurazione su Windows
+
+1. **Embedding locali** — installare [Ollama](https://ollama.com/download) per Windows, poi in PowerShell:
+
+   ```powershell
+   ollama pull qwen3-embedding:0.6b
+   ```
+
+   Il container raggiunge Ollama su `host.docker.internal:11434`. Se il nome del modello o la sua dimensione sono diversi, adeguare `EMBEDDING_MODEL` ed `EMBEDDING_DIMENSIONS`: l'app rifiuta vettori di dimensione diversa.
+
+2. **`.env`** — aggiungere o modificare (vedi `.env.example`):
+
+   ```dotenv
+   DEMO_MODE=false
+   YOUTUBE_API_KEY=la_tua_chiave
+   EMBEDDING_PROVIDER=local
+   EMBEDDING_BASE_URL=http://host.docker.internal:11434/v1
+   EMBEDDING_MODEL=qwen3-embedding:0.6b
+   EMBEDDING_DIMENSIONS=1024
+   LLM_PROVIDER=anthropic
+   LLM_MODEL=claude-haiku-5-5
+   ANTHROPIC_API_KEY=la_tua_chiave
+   MONTHLY_BUDGET_EUR=20
+   USD_TO_EUR=1.0
+   LIBRARY_HOST_DIR=C:/Users/NOME/Desktop/knowledge_youtube_paper/libri
+   ```
+
+   Il tetto è una protezione locale: il credito reale resta quello dell'account Anthropic. Con `USD_TO_EUR=1.0` la spesa è sovrastimata di proposito.
+
+3. **`config.yaml`** — canali, feed, biblioteca e interessi; vedere `config.example.yaml`. `interests.keywords` è un filtro gratuito prima dell'LLM: le notizie che non contengono nessuna parola non vengono analizzate (i video sì).
+
+4. **Applicare**:
+
+   ```powershell
+   git pull --ff-only origin main
+   docker compose up -d --build
+   docker compose exec worker knowledge-rag reconcile
+   docker compose exec worker knowledge-rag sync
+   docker compose logs -f worker
+   ```
+
+   `reconcile` indicizza i documenti esistenti nel nuovo namespace degli embedding. Il worker poi acquisisce le fonti, importa la biblioteca e arricchisce gli elementi nuovi a piccoli lotti.
+
+5. **Controllare**:
+
+   ```powershell
+   docker compose exec worker knowledge-rag radar --days 7
+   docker compose exec worker knowledge-rag costs
+   ```
+
+   oppure aprire **http://localhost:8501 → Radar**. Dopo aver cambiato gli interessi: `knowledge-rag reset-items` rimette in coda gli elementi filtrati.
+
+### Test della fase 1
+
+```powershell
+docker compose run --rm --no-deps -v "${PWD}/tests:/app/tests" worker sh -c "uv sync --frozen && env -i PATH=/app/.venv/bin:/usr/local/bin:/usr/bin:/bin HOME=/tmp pytest -q"
+```
+
+`env -i` avvia i test senza le variabili del tuo `.env`: nessuna chiave reale può essere usata. I test usano SQLite come doppio di test e HTTP simulato. I test PostgreSQL si attivano con `TEST_DATABASE_URL` come descritto sotto.
+
 ## Aggiornare il codice già clonato
 
 ```powershell
@@ -62,7 +135,7 @@ docker compose up -d --force-recreate worker ui
 docker compose exec worker knowledge-rag sync
 ```
 
-Il worker aggiorna i canali al suo avvio e, per default, ogni 60 minuti mentre rimane in esecuzione. Disabilitare con `STARTUP_SYNC=false`. Il pulsante **Aggiorna canali** e la CLI condividono una deduplicazione per intervallo: un job già completato nello stesso intervallo viene riutilizzato. Per un nuovo tentativo usare **Elaborazioni → Ritenta** oppure `knowledge-rag retry ID_JOB`.
+Il worker aggiorna i canali al suo avvio e, per default, ogni 60 minuti mentre rimane in esecuzione. Disabilitare con `STARTUP_SYNC=false`. Il pulsante **Aggiorna fonti** e la CLI condividono una deduplicazione per intervallo: un job già completato nello stesso intervallo viene riutilizzato. Per un nuovo tentativo usare **Elaborazioni → Ritenta** oppure `knowledge-rag retry ID_JOB`.
 
 YouTube Premium non sblocca l’accesso API alle trascrizioni. L’adapter `youtube-transcript-api` è non ufficiale e può subire blocchi. Gli stati `no_transcript`, `disabled`, `blocked`, `unavailable` e `temporary_error` restano distinti. I primi quattro richiedono un intervento/retry esplicito; gli errori temporanei usano backoff. Nessun testo viene inventato.
 

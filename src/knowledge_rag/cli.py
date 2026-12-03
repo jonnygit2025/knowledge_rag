@@ -13,13 +13,15 @@ from knowledge_rag.ingestion.manual import read_manual
 from knowledge_rag.jobs import (
     enqueue_sync,
     import_data,
+    load_config,
     load_demo,
     reconcile,
     retry_job,
     worker,
 )
 from knowledge_rag.models import Job, Outbox, now
-from knowledge_rag.providers import Providers
+from knowledge_rag.providers import Providers, month_spend
+from knowledge_rag.radar import enrich_pending, import_library, item_counts, radar_rows, reset_items
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.storage import withdraw_document
 from knowledge_rag.vectors import VectorIndex
@@ -119,6 +121,55 @@ def ask(question: str):
             f"[{i}] {citation['title']} — {citation['url']}\n"
             f"document_id={citation['document_id']} version_id={citation['version_id']}"
         )
+
+
+@app.command()
+def library():
+    """Import/refresh the personal library folder now (no paid calls)."""
+    result = import_library(session_factory(), settings(), load_config(settings()))
+    typer.echo(f"Importati/verificati: {result['imported']} · ignorati: {result['skipped']}")
+
+
+@app.command()
+def enrich(limit: int = 20):
+    """Enrich up to LIMIT new items now, within the configured budget."""
+    cfg, factory, index = services()
+    result = enrich_pending(factory, cfg, index.provider, load_config(cfg), limit=limit)
+    typer.echo(
+        f"Arricchiti: {result['enriched']}"
+        + (f" · fermato: {result['stopped']}" if result["stopped"] else "")
+    )
+
+
+@app.command("reset-items")
+def reset_items_command():
+    """Re-queue filtered/errored items, e.g. after changing interests in config.yaml."""
+    with session_factory().begin() as session:
+        typer.echo(f"Rimessi in coda: {reset_items(session)}")
+
+
+@app.command()
+def costs():
+    """Show this month's estimated spend against the budget."""
+    cfg = settings()
+    with session_factory()() as session:
+        spent = month_spend(session)
+    typer.echo(
+        f"Spesa del mese (stima prudente): {spent:.4f} EUR su {cfg.monthly_budget_eur:.2f} EUR"
+    )
+
+
+@app.command()
+def radar(days: int = 7, min_relevance: float = 0.0):
+    """Print the period's enriched items, most relevant first."""
+    with session_factory()() as session:
+        counts = item_counts(session)
+        typer.echo("Stato elementi: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        for item, enrichment in radar_rows(session, days, min_relevance):
+            typer.echo(
+                f"\n[{enrichment.relevance:.2f}] {item.title} — {item.source_name}\n"
+                f"  {enrichment.summary}\n  {item.url}"
+            )
 
 
 @app.command()

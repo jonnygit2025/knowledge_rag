@@ -9,6 +9,7 @@ import yaml
 from sqlalchemy import and_, or_, select
 
 from knowledge_rag.export import export_all
+from knowledge_rag.feeds import parse_since
 from knowledge_rag.ingestion.manual import read_manual
 from knowledge_rag.ingestion.web import extract_urls, read_external
 from knowledge_rag.ingestion.youtube import (
@@ -28,7 +29,35 @@ from knowledge_rag.models import (
     Video,
     now,
 )
+from knowledge_rag.radar import (
+    enrich_pending,
+    ensure_item,
+    import_library,
+    process_issue,
+    sync_feeds,
+)
 from knowledge_rag.storage import add_link, queue_index, save_document, source_lock
+
+
+def video_item(session, document, video, channel_name, text=None):
+    """One radar item per video; the transcript (active version) is used when available."""
+    item = ensure_item(
+        session,
+        document,
+        "video",
+        f"doc:{document.id}",
+        title=video.title,
+        url=video.url,
+        text=text,
+        source_name=channel_name,
+        published_at=video.published_at,
+    )
+    if text is None and item.text is not None:
+        # A transcript arrived after a description-only item: analyse the full text.
+        item.text = None
+        if item.state != "enriched":
+            item.state, item.attempts, item.last_error = "new", 0, None
+    return item
 
 
 def load_config(cfg):
@@ -110,12 +139,12 @@ def finish_job(factory, cfg, claimed, error=None):
         )
 
 
-def sync_channels(factory, cfg, metadata=None):
+def sync_channels(factory, cfg, metadata=None, channels=None):
     config = load_config(cfg)
     own = metadata is None
     metadata = metadata or YouTubeMetadata(cfg.youtube_api_key.get_secret_value())
     try:
-        for item in config.get("channels", []):
+        for item in config.get("channels", []) if channels is None else channels:
             if not item.get("enabled", True):
                 continue
             resolved = metadata.resolve_channel(item["reference"])
@@ -135,15 +164,24 @@ def sync_channels(factory, cfg, metadata=None):
                 channel_id, checked = channel.id, channel.last_checked_at
             # Cover a long offline interval as well as the configured lookback window.
             days = config.get("initial_days", 30)
+            max_initial = config.get("initial_max_videos", 10)
+            since = parse_since(item.get("since"))
+            if since:
+                # A per-channel start date replaces the global window and count limit.
+                days, max_initial = max(1, (now() - since).days + 1), 0
             if checked:
                 checked = checked.replace(tzinfo=UTC) if checked.tzinfo is None else checked
-                days = max(days, (now() - checked).days + 2)
+                recent = (now() - checked).days + 2
+                # With a start date, later runs only need the period since the last check.
+                days = min(days, recent) if since else max(days, recent)
             for video_data in metadata.videos(
                 resolved["playlist"],
                 days=days,
-                max_initial=config.get("initial_max_videos", 10),
+                max_initial=max_initial,
                 initial=checked is None,
             ):
+                if since and video_data["published_at"] < since:
+                    continue
                 if video_data.pop("is_live", False) and not config.get("include_live", False):
                     continue
                 video_data.pop(
@@ -201,6 +239,29 @@ def sync_channels(factory, cfg, metadata=None):
             metadata.close()
 
 
+def run_sync(factory, cfg, metadata=None, fetch=None):
+    """Channels, feeds and library are independent: one failing source does not block others."""
+    config = load_config(cfg)
+    errors = []
+    for channel in config.get("channels", []) or []:
+        if not channel.get("enabled", True):
+            continue
+        # Each channel is isolated: a wrong handle must not block the other channels.
+        try:
+            sync_channels(factory, cfg, metadata, channels=[channel])
+        except Exception as exc:
+            errors.append(f"YouTube {channel.get('reference')}: {safe_error(exc, cfg)}")
+    feed_args = {"fetch": fetch} if fetch else {}
+    errors += sync_feeds(factory, cfg, config, enqueue=enqueue, **feed_args)
+    if (config.get("library") or {}).get("enabled"):
+        with factory.begin() as session:
+            # The library is re-scanned at most once a day; unchanged files are no-ops.
+            day = datetime.now(UTC).date().isoformat()
+            enqueue(session, "library", {}, f"library:{day}")
+    if errors:
+        raise RuntimeError("Some sources failed: " + " | ".join(errors))
+
+
 def acquire_transcript(factory, cfg, video_id, provider=None):
     with factory() as session:
         video = session.get(Video, uuid.UUID(video_id))
@@ -227,6 +288,18 @@ def acquire_transcript(factory, cfg, video_id, provider=None):
         with factory.begin() as session:
             video = session.get(Video, uuid.UUID(video_id))
             video.acquisition_status, video.last_error = exc.status, str(exc)
+            document = session.scalar(
+                select(Document).where(Document.source_key == data["source_key"])
+            )
+            if document is not None:
+                # The radar still sees the video through its title and description.
+                video_item(
+                    session,
+                    document,
+                    video,
+                    data["metadata"]["channel"],
+                    text=f"{video.title}\n\n{video.description}",
+                )
         return
     except Exception as exc:
         with factory.begin() as session:
@@ -236,13 +309,15 @@ def acquire_transcript(factory, cfg, video_id, provider=None):
     data["segments"] = result["segments"]
     data["metadata"].update(result["metadata"])
     with factory.begin() as session:
-        save_document(session, cfg, data, config.get("glossary", {}))
+        document, _ = save_document(session, cfg, data, config.get("glossary", {}))
         video = session.get(Video, uuid.UUID(video_id))
         video.acquisition_status, video.last_error = "ready", None
+        video_item(session, document, video, data["metadata"]["channel"])
 
 
 def import_data(factory, cfg, data):
     with factory.begin() as session:
+        video = None
         # Manual subtitles can repair a known video's missing/blocked transcript.
         if data["source_key"].startswith("youtube:"):
             video = session.scalar(
@@ -260,6 +335,8 @@ def import_data(factory, cfg, data):
                 )
                 video.acquisition_status, video.last_error = "ready", None
         document, version = save_document(session, cfg, data, load_config(cfg).get("glossary", {}))
+        if video is not None:
+            video_item(session, document, video, data["metadata"]["channel"])
         return document.id, version.id
 
 
@@ -272,7 +349,11 @@ def load_demo(factory, cfg, fixture=Path("tests/fixtures/demo.json")):
 def execute_job(factory, cfg, claimed):
     kind, payload = claimed["kind"], claimed["payload"]
     if kind == "sync":
-        sync_channels(factory, cfg)
+        run_sync(factory, cfg)
+    elif kind == "newsletter_issue":
+        process_issue(factory, cfg, payload)
+    elif kind == "library":
+        import_library(factory, cfg, load_config(cfg))
     elif kind == "transcript":
         acquire_transcript(factory, cfg, payload["video_id"])
     elif kind == "import":
@@ -379,8 +460,16 @@ def reconcile(factory, cfg, index):
                 queue_index(session, version.id, manifest.namespace, "delete", force=True)
 
 
+def enrich_step(factory, cfg, index):
+    try:
+        return enrich_pending(factory, cfg, index.provider, load_config(cfg))
+    except Exception as exc:  # Enrichment is derived: never stop the worker for it.
+        print("Enrichment failed:", safe_error(exc, cfg), flush=True)
+        return {"enriched": 0, "stopped": "errore"}
+
+
 def worker(factory, cfg, index, once=False):
-    next_sync = 0
+    next_sync = next_enrich = 0
     while True:
         if cfg.startup_sync and time.monotonic() >= next_sync:
             with factory.begin() as session:
@@ -412,6 +501,12 @@ def worker(factory, cfg, index, once=False):
                 stop_heartbeat.set()
                 thread.join(timeout=2)
         indexed = pump_outbox(factory, cfg, index)
+        if not claimed and not indexed and time.monotonic() >= next_enrich:
+            result = enrich_step(factory, cfg, index)
+            delay = (
+                0 if result["enriched"] and not result["stopped"] else cfg.enrich_interval_seconds
+            )
+            next_enrich = time.monotonic() + delay
         if claimed or indexed:
             # Exports are derived and have their own retry command; never invalidate canonically saved data.
             try:

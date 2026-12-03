@@ -244,6 +244,63 @@ class ProviderCall(Identity, Base):
     result: Mapped[dict | None] = mapped_column(J)
     usage: Mapped[dict | None] = mapped_column(J)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    # Estimated at reservation, replaced by the cost of the provider's reported usage.
+    cost_eur: Mapped[float | None] = mapped_column(Float)
+    purpose: Mapped[str | None] = mapped_column(String(60))
+
+
+class Feed(Identity, Base):
+    """A followed RSS/Atom source (newsletters, blogs, release feeds)."""
+
+    __tablename__ = "source_feeds"
+    url: Mapped[str] = mapped_column(Text, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(30), default="rss")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+class Item(Identity, Base):
+    """Unit of news: a video, an article, or one story inside a newsletter issue."""
+
+    __tablename__ = "items"
+    item_key: Mapped[str] = mapped_column(Text, unique=True)
+    kind: Mapped[str] = mapped_column(String(30), index=True)
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), index=True)
+    feed_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("source_feeds.id"))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    title: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text, default="")
+    # Story text for newsletter items; NULL means "use the document's active version".
+    text: Mapped[str | None] = mapped_column(Text)
+    source_name: Mapped[str] = mapped_column(Text, default="")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # new -> enriched | filtered | error ; library items are "reference" (never paid).
+    state: Mapped[str] = mapped_column(String(30), default="new", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    metadata_json: Mapped[dict] = mapped_column(J, default=dict)
+
+
+class Enrichment(Identity, Base):
+    """Model interpretation of an item: kept separate from the source text."""
+
+    __tablename__ = "enrichments"
+    __table_args__ = (UniqueConstraint("item_id", "prompt_version", "model"),)
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id"), index=True)
+    version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_versions.id"))
+    summary: Mapped[str] = mapped_column(Text)
+    novelty: Mapped[str] = mapped_column(String(30))
+    topics: Mapped[list] = mapped_column(J, default=list)
+    entities: Mapped[list] = mapped_column(J, default=list)
+    main_entity: Mapped[str | None] = mapped_column(Text)
+    relevance: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+    relevance_reason: Mapped[str] = mapped_column(Text, default="")
+    model: Mapped[str] = mapped_column(String(100))
+    prompt_version: Mapped[str] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 Index("ix_job_due", Job.state, Job.next_attempt_at)

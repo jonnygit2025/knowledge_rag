@@ -59,3 +59,16 @@ La prima versione non comprende hosting remoto, autenticazione UI, audio-to-text
 - Snapshot: https://qdrant.tech/documentation/snapshots/
 - LightRAG storage: https://github.com/HKUDS/LightRAG/blob/main/docs/ProgramingWithCore.md
 - Dipendenze Python esatte e hash: `uv.lock`; riproduzione con `uv sync --frozen`.
+
+## Radar v2 — fase 1
+
+Specifica: [SPECIFICA_V2.md](SPECIFICA_V2.md). Migrazione `0002` (tabelle esplicite, nessuno snapshot).
+
+- `source_feeds`: feed RSS/Atom seguiti. `items`: unità di notizia, una per video/articolo e una per ogni notizia di un numero di newsletter; `item_key` univoco rende idempotenti le acquisizioni ripetute. `enrichments`: interpretazioni del modello (riassunto, novità, argomenti, entità, rilevanza) con modello e versione del prompt; il testo della fonte resta in `document_versions`.
+- Il job `sync` esegue canali (uno alla volta, isolati), feed e biblioteca in modo indipendente: un errore di una fonte non blocca le altre e viene riportato nel job.
+- I numeri TLDR sono acquisiti con `fetch_public` (stesse protezioni SSRF) e divisi in notizie dai titoli `<h3>` con link; sponsor e moduli sono esclusi.
+- La biblioteca (`library_note`) è montata in sola lettura, importata come documenti ricercabili con item `reference`, mai inviati all'LLM. La data è solo quella dichiarata nell'intestazione della nota, mai la data del file.
+- Arricchimento: pre-filtro locale gratuito (parole chiave/esclusioni), poi LLM con output JSON validato; URL di entità accettati solo se presenti nel testo della fonte. Il worker lavora a lotti quando non ci sono job.
+- Costi: `provider_calls.cost_eur` è prenotato con una stima pessimistica (~3 caratteri per token, output massimo) sotto advisory lock e sostituito dal costo dei token dichiarati. Errori 429/5xx/529 e connessione rifiutata sono `retryable` (stima azzerata, nuovo tentativo permesso); errori dall'esito incerto restano `failed` e richiedono revisione. Senza `MONTHLY_BUDGET_EUR` né `MAX_PAID_CALLS_PER_DAY` nessuna chiamata a pagamento è permessa.
+- Embedding `local`: endpoint OpenAI-compatible senza chiave (Ollama), non registrati come chiamate a pagamento; namespace Qdrant distinto per URL, modello e dimensione.
+- Nessuna nuova dipendenza: client Anthropic via HTTP (`/v1/messages`), parsing RSS e HTML con la libreria standard.
