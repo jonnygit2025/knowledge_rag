@@ -128,6 +128,7 @@ def parse_feed(data):
 
 READ_TIME = re.compile(r"\s*\((\d+)\s+minute\s+read\)\s*$", re.I)
 NON_ARTICLE = re.compile(r"\((sponsor|\d+\s+minute\s+(form|survey))\)", re.I)
+SELF_PROMO = re.compile(r"^https?://([a-z0-9-]+\.)*tldr\.tech(/|$)", re.I)
 
 
 class _IssueParser(HTMLParser):
@@ -136,16 +137,20 @@ class _IssueParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.blocks, self.current, self.in_h3, self.skip = [], None, False, 0
+        self.open_href = ""  # href of the <a> currently open, for <a><h3>…</h3></a> layouts
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self.skip += 1
         elif tag == "h3":
             self.in_h3 = True
-            self.current = {"title": "", "url": "", "body": []}
+            # TLDR wraps the heading in the link (<a href><h3>); older layouts nest it inside.
+            self.current = {"title": "", "url": self.open_href, "body": []}
             self.blocks.append(self.current)
-        elif tag == "a" and self.in_h3 and self.current is not None and not self.current["url"]:
-            self.current["url"] = dict(attrs).get("href") or ""
+        elif tag == "a":
+            self.open_href = dict(attrs).get("href") or ""
+            if self.in_h3 and self.current is not None and not self.current["url"]:
+                self.current["url"] = self.open_href
         elif tag in ("p", "br", "div", "li") and self.current is not None:
             self.current["body"].append("\n")
 
@@ -154,6 +159,8 @@ class _IssueParser(HTMLParser):
             self.skip -= 1
         elif tag == "h3":
             self.in_h3 = False
+        elif tag == "a":
+            self.open_href = ""
 
     def handle_data(self, data):
         if self.skip or self.current is None:
@@ -181,6 +188,8 @@ def split_issue(html, max_summary_chars=1500):
             continue
         if NON_ARTICLE.search(title):
             continue
+        if SELF_PROMO.match(block["url"]):
+            continue  # links back to the newsletter itself (community, referral, jobs)
         minutes = READ_TIME.search(title)
         stories.append(
             {

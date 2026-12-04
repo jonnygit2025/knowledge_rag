@@ -75,6 +75,21 @@ def test_split_issue_keeps_stories_and_drops_sponsors():
     assert "coding agent" in stories[0]["summary"]
 
 
+def test_split_issue_handles_heading_inside_link():
+    # Current tldr.tech layout: the whole <h3> sits inside the <a>.
+    html = """<h3 class="text-center font-bold">Headlines &amp; Launches</h3>
+    <a class="font-bold" href="https://blog.google/gemini-4-live/?utm_source=tldrai"><h3>Gemini 4 Live (7 minute read)</h3></a>
+    <div>Google released a realtime voice model.</div>
+    <a href="https://example.com/ad"><h3>Try our product (Sponsor)</h3></a>
+    <a href="https://tldr.tech/community/intro?utm_source=tldrai"><h3>Join 4,700 builders</h3></a>"""
+    stories = split_issue(html)
+    assert [s["title"] for s in stories] == ["Gemini 4 Live"]
+    assert stories[0]["url"] == "https://blog.google/gemini-4-live/"
+    assert stories[0]["section"] == "Headlines & Launches"
+    assert stories[0]["read_minutes"] == 7
+    assert "voice model" in stories[0]["summary"]
+
+
 def test_clean_url_removes_only_tracking():
     assert clean_url("https://x.com/a?utm_source=t&id=3#f") == "https://x.com/a?id=3"
     assert clean_url("") == ""
