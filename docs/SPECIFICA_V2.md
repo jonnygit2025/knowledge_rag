@@ -192,6 +192,7 @@ Accettazione: con i feed reali compaiono item arricchiti; il tetto blocca le chi
 ### F2 — Eventi e digest
 Clustering, spiegazioni con citazioni, digest settimanale, feed Novità rifatto.
 Accettazione: più fonti sulla stessa novità producono un solo evento; ogni spiegazione ha citazioni verificabili; il digest si rigenera identico dagli stessi dati.
+Stato (04/12/2026): implementata senza la pagina UI; digest come file in `radar/`, email SMTP anticipata da F4, esecuzione dal Pianificatore attività di Windows. Dettagli in `ARCHITETTURA.md`.
 
 ### F3 — Server MCP
 Tool di sola lettura, istruzioni di configurazione per Claude Code e Claude Desktop su Windows.

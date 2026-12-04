@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from knowledge_rag.config import settings
 from knowledge_rag.db import session_factory
+from knowledge_rag.events import parse_week, previous_week
 from knowledge_rag.export import export_all
 from knowledge_rag.ingestion.manual import read_manual
 from knowledge_rag.jobs import (
@@ -25,6 +26,7 @@ from knowledge_rag.radar import enrich_pending, import_library, item_counts, rad
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.storage import withdraw_document
 from knowledge_rag.vectors import VectorIndex
+from knowledge_rag.weekly import build_week, export_radar, send_digest, week_events
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -170,6 +172,67 @@ def radar(days: int = 7, min_relevance: float = 0.0):
                 f"\n[{enrichment.relevance:.2f}] {item.title} — {item.source_name}\n"
                 f"  {enrichment.summary}\n  {item.url}"
             )
+
+
+def _week(week):
+    if week is None:
+        return previous_week()
+    parse_week(week)  # validates the format
+    return week
+
+
+@app.command()
+def digest(
+    week: str = typer.Option(None, help="Settimana ISO, es. 2026-W49 (default: la precedente)"),
+    enrich_first: bool = typer.Option(True, help="Analizza prima gli elementi ancora in coda"),
+):
+    """Build the weekly digest: events, explanations and Markdown files in RADAR_DIR."""
+    cfg, factory, index = services()
+    config, week = load_config(cfg), _week(week)
+    if enrich_first:
+        total = 0
+        while True:
+            result = enrich_pending(factory, cfg, index.provider, config, limit=50)
+            total += result["enriched"]
+            if result["stopped"] or not result["enriched"]:
+                break
+        typer.echo(f"Analizzati prima del digest: {total}")
+    report = build_week(factory, cfg, index.provider, config, week)
+    typer.echo(
+        f"{week}: eventi {report['events']} · spiegati {report['explained']} · "
+        f"errori {report['errors']}"
+        + (f" · fermato: {report['stopped']}" if report["stopped"] else "")
+    )
+    typer.echo(f"File: {cfg.radar_dir}/digests/{week}.md")
+
+
+@app.command("send-digest")
+def send_digest_command(
+    week: str = typer.Option(None, help="Settimana ISO (default: la precedente)"),
+    force: bool = typer.Option(False, help="Rinvia anche a chi l'ha già ricevuto"),
+):
+    """E-mail the weekly digest (SMTP settings in .env); each recipient gets it once."""
+    result = send_digest(session_factory(), settings(), _week(week), force=force)
+    typer.echo(f"Inviati: {result['sent']} · già inviati: {result['skipped']}")
+
+
+@app.command()
+def events(week: str = typer.Option(None, help="Settimana ISO (default: la precedente)")):
+    """List the week's events in digest order."""
+    week = _week(week)
+    with session_factory()() as session:
+        for number, event in enumerate(week_events(session, week), 1):
+            one_liner = (event.explanation or {}).get("one_liner", "")
+            typer.echo(f"{number}. [{event.state}] {event.title} ({event.slug})\n   {one_liner}")
+
+
+@app.command("export-radar")
+def export_radar_command():
+    """Rewrite RADAR_DIR Markdown files from the database (no paid calls)."""
+    cfg = settings()
+    with session_factory()() as session:
+        export_radar(session, cfg.radar_dir)
+    typer.echo(f"Radar esportato in {cfg.radar_dir}")
 
 
 @app.command()

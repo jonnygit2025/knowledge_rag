@@ -303,5 +303,58 @@ class Enrichment(Identity, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class Event(Identity, Base):
+    """One piece of news told by one or more items; may continue across weeks (same slug)."""
+
+    __tablename__ = "events"
+    slug: Mapped[str] = mapped_column(String(80), unique=True)
+    title: Mapped[str] = mapped_column(Text)
+    first_week: Mapped[str] = mapped_column(String(8), index=True)
+    last_week: Mapped[str] = mapped_column(String(8), index=True)
+    # Explanation sections (model interpretation, separate from the sources' text).
+    explanation: Mapped[dict] = mapped_column(J, default=dict)
+    # Primary sources fetched for the explanation (README, article): document ids and URLs.
+    sources: Mapped[list] = mapped_column(J, default=list)
+    input_hash: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(100))
+    prompt_version: Mapped[str | None] = mapped_column(String(50))
+    state: Mapped[str] = mapped_column(String(30), default="new")  # new|explained|error
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class EventItem(Base):
+    """An item belongs to at most one event; `rank` keeps the model's order within the week."""
+
+    __tablename__ = "event_items"
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id"), primary_key=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("events.id"), index=True)
+    week: Mapped[str] = mapped_column(String(8), index=True)
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Digest(Identity, Base):
+    __tablename__ = "digests"
+    week: Mapped[str] = mapped_column(String(8), unique=True)
+    content: Mapped[str] = mapped_column(Text)
+    # Ordered event slugs as shown in the digest.
+    event_slugs: Mapped[list] = mapped_column(J, default=list)
+    model: Mapped[str | None] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Notification(Identity, Base):
+    __tablename__ = "notifications"
+    __table_args__ = (UniqueConstraint("week", "channel", "recipient"),)
+    week: Mapped[str] = mapped_column(String(8))
+    channel: Mapped[str] = mapped_column(String(20))
+    recipient: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(20), default="pending")  # pending|sent|error
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
 Index("ix_job_due", Job.state, Job.next_attempt_at)
 Index("ix_outbox_due", Outbox.state, Outbox.next_attempt_at)

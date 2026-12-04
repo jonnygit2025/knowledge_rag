@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     llm_model: str = ""
     anthropic_api_key: SecretStr = SecretStr("")
     anthropic_base_url: str = "https://api.anthropic.com"
+    # Thinking/effort for Anthropic calls; empty = model default. For JSON extraction with
+    # claude-haiku-5-5, "disabled" saves the output tokens spent on reasoning.
+    anthropic_thinking: str = Field(default="", pattern="^(|adaptive|disabled)$")
+    anthropic_effort: str = Field(default="", pattern="^(|low|medium|high|xhigh|max)$")
     provider_base_url: str = "https://api.openai.com/v1"
     provider_api_key: SecretStr = SecretStr("")
     max_paid_calls_per_day: int = Field(default=0, ge=0)
@@ -36,6 +40,19 @@ class Settings(BaseSettings):
     enrich_batch: int = Field(default=20, ge=1, le=500)
     enrich_interval_seconds: int = Field(default=30, ge=5)
     library_dir: Path = Path("data/libri")
+    # Weekly radar output (digests + one folder per event), meant to be committed to git.
+    radar_dir: Path = Path("radar")
+    # Public base URL of radar_dir, used for links in e-mails, e.g.
+    # https://github.com/<owner>/<repo>/blob/main/radar ; empty = no links.
+    radar_public_url: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_starttls: bool = True
+    smtp_user: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    mail_from: str = ""
+    # Comma-separated recipients of the weekly digest.
+    mail_to: str = ""
     startup_sync: bool = True
     sync_interval_minutes: int = Field(default=60, ge=5)
     job_lease_seconds: int = Field(default=600, ge=30)

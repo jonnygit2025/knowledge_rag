@@ -100,6 +100,57 @@ docker compose run --rm --no-deps -v "${PWD}/tests:/app/tests" worker sh -c "uv 
 
 `env -i` avvia i test senza le variabili del tuo `.env`: nessuna chiave reale può essere usata. I test usano SQLite come doppio di test e HTTP simulato. I test PostgreSQL si attivano con `TEST_DATABASE_URL` come descritto sotto.
 
+## Radar settimanale: eventi, digest ed email (v2, fase 2)
+
+Ogni lunedì il radar raccoglie le notizie analizzate della settimana precedente e:
+
+1. le **raggruppa in eventi** (più fonti sulla stessa novità = un evento; un evento che continua nelle settimane successive mantiene lo stesso nome);
+2. scarica le **fonti primarie** (README GitHub, articolo originale) e scrive per ogni evento una **spiegazione** con citazioni: cos'è, cosa c'è di nuovo, come iniziare, perché può interessare, limiti;
+3. scrive i file Markdown nella cartella **`radar/`** del repository:
+
+   ```
+   radar/README.md                      indice dei digest
+   radar/digests/2026-W48.md            le novità della settimana
+   radar/events/<evento>/EVENT.md       spiegazione + fonti numerate
+   radar/events/<evento>/sources/*.md   testi delle fonti (trascrizioni, README, articoli)
+   ```
+
+4. invia un'**email** con i punti principali e i link agli `EVENT.md`.
+
+Chi clona il repository legge i file o chiede a Claude Code, ad esempio: _«leggi radar/events/glm-5-4/EVENT.md e dimmi come provarlo»_.
+
+### Comandi
+
+```powershell
+docker compose exec worker knowledge-rag digest                    # settimana precedente
+docker compose exec worker knowledge-rag digest --week 2026-W48    # settimana a scelta
+docker compose exec worker knowledge-rag events --week 2026-W48    # eventi in ordine
+docker compose exec worker knowledge-rag send-digest --week 2026-W48
+docker compose exec worker knowledge-rag export-radar              # riscrive i file dal DB
+```
+
+Rigenerare la stessa settimana con gli stessi dati non costa nulla: le chiamate identiche sono in cache e le spiegazioni già scritte non vengono rifatte. Costo misurato sulla settimana 48 con `claude-haiku-5-5`: circa 0,01 € per raggruppamento e 10 spiegazioni (ragionamento disattivato); l'analisi delle singole notizie costa circa 0,5 millesimi di euro l'una (452 notizie ≈ 0,21 €). Parametri in `config.yaml` → `digest` (vedi `config.example.yaml`).
+
+Con `claude-haiku-5-5` impostare `ANTHROPIC_THINKING=disabled` nel `.env`: senza, il modello spende la maggior parte dei token di output in ragionamento e le spiegazioni lunghe vengono troncate.
+
+### Email
+
+Nel `.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `MAIL_TO` (più destinatari separati da virgola) e `RADAR_PUBLIC_URL` (es. `https://github.com/<utente>/<repo>/blob/main/radar`) per i link. Con Gmail: `smtp.gmail.com`, porta 587, verifica in due passaggi attiva e una **password per le app** come `SMTP_PASSWORD`. Ogni destinatario riceve il digest di una settimana una sola volta (`--force` per rinviarlo).
+
+### Esecuzione automatica (Pianificatore attività di Windows)
+
+`scripts/weekly-radar.ps1` esegue in ordine: digest → commit e push della sola cartella `radar/` → email (così i link funzionano già). Log in `data/weekly-radar.log`.
+
+```powershell
+$action  = New-ScheduledTaskAction -Execute "powershell.exe" `
+  -Argument "-ExecutionPolicy Bypass -File `"$PWD\scripts\weekly-radar.ps1`"" -WorkingDirectory $PWD
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 7am
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
+Register-ScheduledTask -TaskName "Knowledge RAG - radar settimanale" -Action $action -Trigger $trigger -Settings $settings
+```
+
+`-StartWhenAvailable` recupera l'esecuzione se alle 7:00 il PC era spento. Docker Desktop deve essere avviato.
+
 ## Aggiornare il codice già clonato
 
 ```powershell

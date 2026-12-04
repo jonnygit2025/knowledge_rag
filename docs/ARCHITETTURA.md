@@ -72,3 +72,16 @@ Specifica: [SPECIFICA_V2.md](SPECIFICA_V2.md). Migrazione `0002` (tabelle esplic
 - Costi: `provider_calls.cost_eur` è prenotato con una stima pessimistica (~3 caratteri per token, output massimo) sotto advisory lock e sostituito dal costo dei token dichiarati. Errori 429/5xx/529 e connessione rifiutata sono `retryable` (stima azzerata, nuovo tentativo permesso); errori dall'esito incerto restano `failed` e richiedono revisione. Senza `MONTHLY_BUDGET_EUR` né `MAX_PAID_CALLS_PER_DAY` nessuna chiamata a pagamento è permessa.
 - Embedding `local`: endpoint OpenAI-compatible senza chiave (Ollama), non registrati come chiamate a pagamento; namespace Qdrant distinto per URL, modello e dimensione.
 - Nessuna nuova dipendenza: client Anthropic via HTTP (`/v1/messages`), parsing RSS e HTML con la libreria standard.
+
+## Radar v2 — fase 2: eventi e digest settimanale
+
+Migrazione `0003`: `events`, `event_items`, `digests`, `notifications`. Codice: `events.py` (funzioni pure: settimane ISO in Europe/Rome, prompt, validazione, Markdown) e `weekly.py` (flusso su database, file ed email).
+
+- Settimana: lunedì 00:00 – lunedì successivo, ora di Roma. Un item appartiene alla settimana della sua data di pubblicazione (o di prima acquisizione se la data manca).
+- Raggruppamento: una chiamata LLM per settimana con le notizie sopra `digest.min_relevance` (al massimo `max_candidates`) e gli eventi delle 3 settimane precedenti; se un tema continua, il modello riusa lo slug. Numeri di notizia validati (in elenco, una sola volta). Rigenerare una settimana sostituisce le sue appartenenze e cancella gli eventi rimasti senza item; le altre settimane non cambiano. Uno slug che coincide con un evento vecchio non correlato riceve il suffisso della settimana.
+- Fonti primarie: URL `github.com/<owner>/<repo>` dalle entità e dagli item, poi l'articolo originale delle notizie di newsletter; letti con `read_external` (stesse protezioni SSRF) e salvati come documenti versionati e indicizzati. Un errore di lettura non blocca la spiegazione.
+- Spiegazione: una chiamata per evento con fonti numerate; citazioni fuori intervallo rimosse; ricalcolata solo se cambiano prompt, modello o testo delle fonti (`input_hash`). Budget esaurito o provider non disponibile fermano il ciclo ma il digest viene comunque scritto, con i riassunti degli item al posto della spiegazione.
+- File: `RADAR_DIR` (montato come `./radar`) viene riscritto in modo atomico e solo se il contenuto cambia; pensato per essere committato. Email via SMTP, una per destinatario e settimana (`notifications`).
+- `ANTHROPIC_THINKING`/`ANTHROPIC_EFFORT` aggiungono `thinking`/`output_config.effort` alla richiesta solo se impostati: con `claude-haiku-5-5` il ragionamento attivo per default consumava gran parte di `max_tokens` e troncava il JSON.
+- Esecuzione settimanale dal Pianificatore attività di Windows (`scripts/weekly-radar.ps1`), non dal worker: il commit e il push di `radar/` richiedono le credenziali git dell'host, e l'email deve partire dopo il push perché i link funzionino.
+- Non inclusi: pagina UI dei digest, server MCP (F3), Twitter/X.

@@ -8,9 +8,11 @@ x-app: &app
     CONFIG_FILE: /app/config.yaml
     EXPORT_DIR: /app/data/exports
     IMPORT_DIR: /app/data/imports
+    RADAR_DIR: /app/radar
   volumes:
     - ./config.yaml:/app/config.yaml
     - ./data:/app/data
+    - ./radar:/app/radar
     - ${LIBRARY_HOST_DIR:-./data/libri}:/app/data/libri:ro
   extra_hosts:
     - "host.docker.internal:host-gateway"

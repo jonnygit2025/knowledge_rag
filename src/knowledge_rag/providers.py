@@ -208,6 +208,12 @@ class Providers:
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
+        # Optional controls; omitted by default so every model accepts the request.
+        # Haiku 5.5 accepts {"type": "disabled"} at effort high or below; Opus 5.5 rejects it.
+        if self.cfg.anthropic_thinking:
+            payload["thinking"] = {"type": self.cfg.anthropic_thinking}
+        if self.cfg.anthropic_effort:
+            payload["output_config"] = {"effort": self.cfg.anthropic_effort}
         estimate = (
             cost_eur(
                 price,

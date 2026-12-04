@@ -43,7 +43,18 @@ interests:
 enrichment:
   enabled: true
   min_chars: 80
-  max_output_tokens: 700
+  max_output_tokens: 1200
+
+# --- Digest settimanale (comando `digest`, script scripts/weekly-radar.ps1).
+digest:
+  min_relevance: 0.5        # solo notizie con rilevanza >= soglia entrano negli eventi
+  max_candidates: 150       # notizie inviate al raggruppamento (le più rilevanti)
+  max_events: 10            # eventi "in evidenza", ognuno con il suo EVENT.md
+  max_others: 10            # notizie singole elencate in "Altre notizie"
+  max_external_sources: 3   # README GitHub / articoli originali scaricati per evento
+  model: null               # null = LLM_MODEL; es. claude-sonnet-5-5 solo per le spiegazioni
+  group_max_tokens: 3000
+  explain_max_tokens: 4000
 
 # Prezzi in USD per milione di token. claude-haiku-5-5, sonnet e opus 5.5 sono già inclusi.
 # Per un modello aziendale/locale: input 0 e output 0.

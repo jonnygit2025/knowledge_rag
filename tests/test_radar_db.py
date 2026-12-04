@@ -243,6 +243,17 @@ def test_enrichment_records_cost_and_never_pays_twice(factory, cfg):
         assert radar_rows(session, days=7, min_relevance=0.5)
 
 
+def test_thinking_and_effort_are_sent_only_when_configured(factory, cfg):
+    requests = []
+    with httpx.Client(transport=httpx.MockTransport(anthropic_handler(requests))) as client:
+        Providers(anthropic_cfg(cfg), factory, client).anthropic("claude-haiku-5-5", "s", "a")
+        tuned = anthropic_cfg(cfg, anthropic_thinking="disabled", anthropic_effort="low")
+        Providers(tuned, factory, client).anthropic("claude-haiku-5-5", "s", "b")
+    assert "thinking" not in requests[0] and "output_config" not in requests[0]
+    assert requests[1]["thinking"] == {"type": "disabled"}
+    assert requests[1]["output_config"] == {"effort": "low"}
+
+
 def test_monthly_budget_stops_enrichment_without_losing_items(factory, cfg):
     cfg = anthropic_cfg(cfg, monthly_budget_eur=0.000001)
     seed_items(factory, cfg, ["Agent one"])
