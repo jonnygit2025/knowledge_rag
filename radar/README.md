@@ -10,6 +10,7 @@ Ogni settimana: un digest con le novità principali e, per ogni novità, una car
 
 ## Digest
 
+- [settimana 49 (30 novembre – 6 dicembre 2026)](digests/2026-W49.md)
 - [settimana 48 (23–29 novembre 2026)](digests/2026-W48.md)
 
 _File generati automaticamente: non modificarli a mano._
