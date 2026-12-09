@@ -315,21 +315,34 @@ voci:
     via email (B-011).
   note: ''
 - id: B-017
-  titolo: Blocchi di YouTube sulle trascrizioni e fallback con Whisper locale
+  titolo: Trascrizione locale con Whisper per i video senza sottotitoli o bloccati
   tipo: miglioramento
-  stato: aperto
-  priorita: bassa
+  stato: chiuso
+  priorita: alta
   difficolta: alta
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
   descrizione: |-
-    Le trascrizioni arrivano dai sottotitoli via youtube-transcript-api. Rischi: blocco dell'IP
-    con molti video, video senza sottotitoli.
+    Il 9/12 92 video su 158 risultavano bloccati da YouTube ("YouTube blocked this IP/request"):
+    entrano nel radar solo con titolo e descrizione. Il rischio previsto si è verificato.
 
-    Cosa fare solo se il problema si presenta: fallback opzionale con faster-whisper (modello
-    medium, int8, GPU GTX 1060) per i video senza sottotitoli, dietro un flag. Non usare il
-    wrapper transcribe-anything (vedi briefing-transcribe-anything.md).
-  note: ''
+    Soluzione (punto 2 del piano, dopo i riprovi di B-023):
+    1. Servizio opzionale `transcriber` nel compose (profilo "whisper"), con la GPU NVIDIA.
+    2. Job "whisper": yt-dlp scarica solo l'audio (verificato: funziona anche quando i
+       sottotitoli sono bloccati), faster-whisper `large-v3-turbo` int8 lo trascrive sulla
+       GTX 1060, l'audio viene cancellato.
+    3. Un video bloccato passa a Whisper dopo 2 tentativi di sottotitoli (`whisper.after_attempts`);
+       anche i video senza sottotitoli o con sottotitoli disattivati.
+    4. Il worker normale non prende mai i job Whisper; il transcriber prende solo quelli.
+
+    Attivazione: `COMPOSE_PROFILES=whisper` nel .env e `whisper.enabled: true` in config.yaml.
+  note: |-
+    Attivo dal 9/12 (COMPOSE_PROFILES=whisper nel .env, whisper.enabled e after_attempts: 1 nel
+    config.yaml locale, così i 92 video arretrati vanno subito a Whisper).
+    GTX 1060 in Docker: circa 7 volte il tempo reale (59 s di audio in 8 s). Primi video
+    trascritti in italiano corretto e rianalizzati sul testo completo.
+    PyAV fissato a 15.x: la 16 non è compatibile con faster-whisper 1.2.
+    Controllare con `knowledge-rag transcripts` che la coda Whisper si svuoti.
 - id: B-018
   titolo: Il test test_namespace_isolation fallisce dentro il container
   tipo: problema
@@ -411,3 +424,65 @@ voci:
        toglierle; valutare `interests.keywords`/`exclude` e `digest.min_relevance`.
     4. Decidere su Medium (voce B-016).
   note: ''
+- id: B-023
+  titolo: Riprovare in automatico i video con sottotitoli bloccati da YouTube
+  tipo: problema
+  stato: chiuso
+  priorita: alta
+  difficolta: media
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
+  descrizione: |-
+    Prima un video bloccato restava "blocked" per sempre: nessun nuovo tentativo.
+
+    Soluzione (punto 1 del piano):
+    1. Per ogni video: numero di tentativi, ultimo tentativo e prossimo riprovo (migrazione 0004;
+       i 92 video già bloccati sono stati resi riprovabili subito).
+    2. A ogni aggiornamento (circa ogni ora) si riprovano pochi video (5), distanziati di 90
+       secondi; attesa per video crescente 6, 12, 24, 48 ore; massimo 6 tentativi.
+    3. Pausa per tutti di 3 ore dopo l'ultimo blocco, per non insistere mentre YouTube blocca.
+    4. Quando la trascrizione arriva, il video viene rianalizzato sul testo completo anche se era
+       già stato analizzato sulla sola descrizione.
+    5. Comando `knowledge-rag transcripts` (stato) e `--retry-now` (accoda subito i riprovi).
+
+    Parametri in config.yaml → transcript_retry (vedi config.example.yaml).
+  note: |-
+    Verificato sul giro vero del 9/12: il primo riprovo è stato bloccato di nuovo (prossimo fra
+    12 ore), il secondo pure, i successivi sono stati rimandati dall'interruttore senza chiamare
+    YouTube. Aggiunto l'interruttore: dopo un blocco gli altri riprovi dello stesso giro aspettano
+    la pausa e il tentativo non viene contato. Test anche su PostgreSQL (migrazione 0004).
+- id: B-024
+  titolo: Proxy per le richieste a YouTube quando il blocco dell'IP persiste
+  tipo: miglioramento
+  stato: chiuso
+  priorita: media
+  difficolta: media
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
+  descrizione: |-
+    Punto 3 del piano, da lavorare in un'altra chat (prompt per l'orchestratore preparato il
+    9/12). Serve solo se riprovi (B-023) e Whisper (B-017) non bastano.
+
+    Cosa fare:
+    1. Misurare prima: quanti video restano bloccati dopo una settimana con B-023 e B-017
+       (`knowledge-rag transcripts`).
+    2. Valutare le opzioni: proxy residenziali a rotazione (a pagamento), proxy supportati da
+       youtube-transcript-api (WebshareProxyConfig, GenericProxyConfig), cookie di un account.
+       Costi, rischi per l'account, termini di servizio.
+    3. Se si procede: configurazione opzionale nel .env (URL proxy come segreto, mai nei log),
+       usata da youtube-transcript-api e da yt-dlp; disattivata per default.
+    4. Test con proxy finto, documentazione, nessun segreto nei commit.
+  note: |-
+    Chiusa senza codice: il proxy non serve. Misura del 9/12 (`knowledge-rag transcripts`):
+    video bloccati scesi da 92 a 46, job Whisper 46 completati, 1 in corso, 45 in coda,
+    0 falliti. Ogni job completato ha tolto un video dai bloccati. Nei log del transcriber non
+    c'è nessun errore di yt-dlp ("Sign in to confirm you're not a bot", 403, blocked): il blocco
+    dei sottotitoli non impedisce il download dell'audio. Ritmo di circa 80 video l'ora, quindi la
+    coda si svuota in meno di un'ora. Nessun costo e nessun rischio per l'account.
+    Esito finale alle 22:47 UTC del 9/12: 158 video su 158 con trascrizione, 0 bloccati,
+    92 job Whisper completati, 0 falliti, nessun errore nei log del transcriber.
+    Da riaprire solo se compaiono job Whisper "failed" con errori di yt-dlp (download audio
+    bloccato) o se i "blocked" tornano a crescere senza che Whisper li smaltisca. Opzioni già
+    individuate per allora: GenericProxyConfig/WebshareProxyConfig di youtube-transcript-api e
+    `proxy` di yt-dlp con un solo URL segreto nel .env; i cookie di un account sono da evitare
+    (rischio per l'account).
