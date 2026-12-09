@@ -68,6 +68,8 @@ def cfg(tmp_path):
         config_file=tmp_path / "config.yaml",
         export_dir=tmp_path / "exports",
         import_dir=tmp_path / "imports",
+        radar_dir=tmp_path / "radar",
+        backlog_file=tmp_path / "backlog.yaml",
     )
 
 

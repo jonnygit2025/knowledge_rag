@@ -8,6 +8,7 @@ import streamlit as st
 import yaml
 from sqlalchemy import select
 
+from knowledge_rag import backlog
 from knowledge_rag.config import settings
 from knowledge_rag.db import session_factory
 from knowledge_rag.export import markdown
@@ -67,7 +68,16 @@ def main():
     st.caption("Archivio personale con versioni, grafi documentali e fonti verificabili")
     page = st.sidebar.radio(
         "Apri",
-        ["Radar", "Novità", "Archivio", "Grafo", "Chat", "Elaborazioni", "Configurazione"],
+        [
+            "Radar",
+            "Novità",
+            "Archivio",
+            "Grafo",
+            "Chat",
+            "Elaborazioni",
+            "Problematiche e miglioramenti",
+            "Configurazione",
+        ],
     )
     st.sidebar.caption("PostgreSQL: dati canonici · Qdrant: indice ricostruibile")
     if cfg.embedding_provider == "demo":
@@ -93,6 +103,8 @@ def main():
             chat(session, cfg, factory)
         elif page == "Elaborazioni":
             jobs_view(session, factory)
+        elif page == "Problematiche e miglioramenti":
+            backlog_view(cfg)
         else:
             configuration(session, cfg)
 
@@ -537,6 +549,147 @@ def configuration(session, cfg):
         "Il costo usa i token dichiarati dal provider e i prezzi in config.yaml (1 USD contato come "
         "1 EUR per prudenza). Le chiamate fallite con esito incerto restano conteggiate alla stima."
     )
+
+
+BADGE_COLORS = {
+    "critica": "red",
+    "alta": "orange",
+    "media": "blue",
+    "bassa": "gray",
+    "in corso": "violet",
+    "aperto": "orange",
+    "chiuso": "green",
+    "problema": "red",
+    "miglioramento": "blue",
+    "step": "green",
+}
+
+
+def _badges(item):
+    return " ".join(
+        f":{BADGE_COLORS[item[field]]}-badge[{label}: {item[field]}]"
+        for field, label in (
+            ("stato", "Stato"),
+            ("priorita", "Priorità"),
+            ("difficolta", "Difficoltà"),
+            ("tipo", "Tipo"),
+        )
+    )
+
+
+def _day(value):
+    return value.strftime("%d/%m/%Y") if value else "—"
+
+
+def _item_form(key, item, path, items):
+    """Edit form for one entry (or a new one). Returns True when the file was saved."""
+    with st.form(key):
+        titolo = st.text_input("Titolo", item.get("titolo", ""))
+        left, middle, right, last = st.columns(4)
+        tipo = left.selectbox("Tipo", backlog.TYPES, backlog.TYPES.index(item["tipo"]))
+        stato = middle.selectbox("Stato", backlog.STATES, backlog.STATES.index(item["stato"]))
+        priorita = right.selectbox(
+            "Priorità", backlog.PRIORITIES, backlog.PRIORITIES.index(item["priorita"])
+        )
+        difficolta = last.selectbox(
+            "Difficoltà", backlog.DIFFICULTIES, backlog.DIFFICULTIES.index(item["difficolta"])
+        )
+        start, end = st.columns(2)
+        data_inizio = start.date_input(
+            "Data di inizio", item.get("data_inizio"), format="DD/MM/YYYY"
+        )
+        data_chiusura = end.date_input(
+            "Data di chiusura", item.get("data_chiusura"), format="DD/MM/YYYY"
+        )
+        st.caption("Passando a «in corso» o «chiuso» le date vuote vengono compilate con oggi.")
+        descrizione = st.text_area(
+            "Descrizione: cosa bisogna fare, in dettaglio (Markdown)",
+            item.get("descrizione", ""),
+            height=220,
+        )
+        note = st.text_area("Note / avanzamento", item.get("note", ""), height=100)
+        if not st.form_submit_button("Salva"):
+            return False
+    updated = {
+        **item,
+        "titolo": titolo,
+        "tipo": tipo,
+        "priorita": priorita,
+        "difficolta": difficolta,
+        "data_inizio": data_inizio,
+        "data_chiusura": data_chiusura,
+        "descrizione": descrizione,
+        "note": note,
+    }
+    if stato != item["stato"]:
+        updated = backlog.apply_state(updated, stato)
+    others = [i for i in items if i["id"] != item["id"]]
+    try:
+        backlog.save(path, sorted([*others, updated], key=lambda i: i["id"]))
+    except (backlog.BacklogError, OSError) as exc:
+        st.error(str(exc))
+        return False
+    st.success(f"{updated['id']} salvato in {path}")
+    return True
+
+
+def backlog_view(cfg):
+    st.subheader("Problematiche e miglioramenti")
+    path = cfg.backlog_file
+    st.caption(
+        f"Salvato in `{path}`, che è nel repository: dopo `git pull` lo stato è lo stesso su ogni "
+        "computer, e un agente può leggerlo («leggi docs/backlog.yaml e dimmi cosa manca»)."
+    )
+    try:
+        items = backlog.load(path)
+    except (backlog.BacklogError, yaml.YAMLError) as exc:
+        st.error(f"File non valido, correggilo a mano prima di modificarlo da qui: {exc}")
+        return
+    count = backlog.counts(items)
+    columns = st.columns(3)
+    for column, state in zip(columns, backlog.STATES, strict=True):
+        column.metric(state.capitalize(), count[state])
+
+    with st.expander("➕ Nuova voce"):
+        new = {
+            "id": backlog.next_id(items),
+            "tipo": "miglioramento",
+            "stato": "aperto",
+            "priorita": "media",
+            "difficolta": "media",
+        }
+        if _item_form("backlog-new", new, path, items):
+            st.rerun()
+
+    left, middle, right = st.columns(3)
+    states = left.multiselect("Stato", backlog.STATES, ["in corso", "aperto"])
+    priorities = middle.multiselect("Priorità", backlog.PRIORITIES, list(backlog.PRIORITIES))
+    types = right.multiselect("Tipo", backlog.TYPES, list(backlog.TYPES))
+    shown = sorted(
+        (
+            i
+            for i in items
+            if i["stato"] in states and i["priorita"] in priorities and i["tipo"] in types
+        ),
+        key=backlog.sort_key,
+    )
+    if not shown:
+        st.write("Nessuna voce con questi filtri.")
+    for item in shown:
+        with st.container(border=True):
+            st.markdown(f"**{item['id']} · {item['titolo']}**")
+            st.markdown(_badges(item))
+            st.caption(
+                f"Inizio: {_day(item['data_inizio'])} · Chiusura: {_day(item['data_chiusura'])}"
+            )
+            with st.expander("Dettagli e modifica"):
+                st.markdown(item["descrizione"] or "_Nessuna descrizione._")
+                if item["note"]:
+                    st.markdown("**Note**")
+                    st.markdown(item["note"])
+                st.divider()
+                if _item_form(f"backlog-{item['id']}", item, path, items):
+                    st.rerun()
 
 
 if __name__ == "__main__":

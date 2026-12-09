@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     enrich_batch: int = Field(default=20, ge=1, le=500)
     enrich_interval_seconds: int = Field(default=30, ge=5)
     library_dir: Path = Path("data/libri")
+    # Project backlog ("Problematiche e miglioramenti"), versioned with the repository.
+    backlog_file: Path = Path("docs/backlog.yaml")
     # Weekly radar output (digests + one folder per event), meant to be committed to git.
     radar_dir: Path = Path("radar")
     # Public base URL of radar_dir, used for links in e-mails, e.g.

@@ -151,6 +151,20 @@ Register-ScheduledTask -TaskName "Knowledge RAG - radar settimanale" -Action $ac
 
 `-StartWhenAvailable` recupera l'esecuzione se alle 7:00 il PC era spento. Docker Desktop deve essere avviato.
 
+## Problematiche e miglioramenti (stato del lavoro)
+
+Problemi aperti, passi da fare e lavoro già chiuso stanno in `docs/backlog.yaml`: per ogni voce
+descrizione dettagliata di cosa fare, tipo, priorità, difficoltà, stato (aperto, in corso, chiuso)
+e date di inizio e chiusura. Il file è nel repository, quindi dopo un `git pull` lo stato è lo
+stesso su ogni computer.
+
+- **Dal sito:** pagina "Problematiche e miglioramenti" (http://localhost:8501), con filtri,
+  nuova voce e modifica. Cambiando lo stato le date si compilano da sole. Le modifiche vanno poi
+  committate.
+- **Da Claude Code, in una nuova chat:** "leggi docs/backlog.yaml e dimmi a che punto siamo e
+  cosa manca".
+- **A mano:** il file è YAML leggibile; i valori ammessi sono elencati in cima.
+
 ## Aggiornare il codice già clonato
 
 ```powershell

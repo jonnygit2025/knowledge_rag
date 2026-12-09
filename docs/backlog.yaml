@@ -1,0 +1,353 @@
+# Problematiche e miglioramenti del progetto Knowledge RAG.
+# Modificabile dalla pagina "Problematiche e miglioramenti" (http://localhost:8501)
+# oppure a mano. Valori ammessi:
+#   tipo: problema | miglioramento | step
+#   stato: in corso | aperto | chiuso
+#   priorita: critica | alta | media | bassa
+#   difficolta: bassa | media | alta
+#   date: AAAA-MM-GG oppure vuoto
+
+voci:
+- id: B-001
+  titolo: 'Fase 1 del radar: fonti, arricchimento LLM e tetto di spesa'
+  tipo: step
+  stato: chiuso
+  priorita: alta
+  difficolta: alta
+  data_inizio: 2026-11-27
+  data_chiusura: 2026-12-04
+  descrizione: |-
+    Feed RSS (TLDR AI, AlphaSignal, Medium), newsletter divise in notizie, biblioteca `libri`
+    importata come riferimento, arricchimento con Claude Haiku (riassunto, novità, rilevanza,
+    entità), tetto di spesa in euro, embedding locali con Ollama.
+  note: Commit 0d97b64. Specifica in docs/SPECIFICA_V2.md, dettagli in docs/ARCHITETTURA.md.
+- id: B-002
+  titolo: Newsletter TLDR non divise in notizie (0 notizie estratte)
+  tipo: problema
+  stato: chiuso
+  priorita: critica
+  difficolta: bassa
+  data_inizio: 2026-12-04
+  data_chiusura: 2026-12-04
+  descrizione: |-
+    TLDR ha cambiato struttura: il titolo sta dentro il link (`<a><h3>`). Il parser cercava il
+    link dentro il titolo e tutti i numeri fallivano.
+  note: Corretto in feeds.py (commit b565e0b); 299 notizie recuperate.
+- id: B-003
+  titolo: 'Fase 2: eventi, spiegazioni, digest settimanale ed email'
+  tipo: step
+  stato: chiuso
+  priorita: alta
+  difficolta: alta
+  data_inizio: 2026-12-04
+  data_chiusura: 2026-12-04
+  descrizione: |-
+    Raggruppamento settimanale in eventi, fonti primarie (README GitHub, articolo originale),
+    spiegazione per evento con citazioni, file in `radar/`, email SMTP, script
+    `scripts/weekly-radar.ps1`.
+  note: |-
+    Commit e4760f6 (codice) e 60b9555 (primo digest, settimana 48).
+    Con claude-haiku-5-5 serve ANTHROPIC_THINKING=disabled nel .env, altrimenti le spiegazioni
+    vengono troncate.
+- id: B-004
+  titolo: Configurare l'invio email (Gmail con password per le app)
+  tipo: step
+  stato: chiuso
+  priorita: alta
+  difficolta: bassa
+  data_inizio: 2026-12-04
+  data_chiusura: 2026-12-04
+  descrizione: |-
+    Casella newsdocumenti@gmail.com con verifica in due passaggi e password per le app di 16
+    lettere in SMTP_PASSWORD. Variabili SMTP_*, MAIL_TO, RADAR_PUBLIC_URL nel .env (non in git).
+  note: Digest della settimana 48 inviato a 3 destinatari.
+- id: B-005
+  titolo: Registrare l'esecuzione automatica del lunedì nel Pianificatore attività
+  tipo: step
+  stato: aperto
+  priorita: alta
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Obiettivo: ogni lunedì alle 7:00 il PC esegue `scripts/weekly-radar.ps1`, che genera il
+    digest della settimana precedente, fa commit e push della sola cartella `radar/` e poi invia
+    l'email (in quest'ordine, così i link funzionano).
+
+    Cosa fare:
+    1. Verificare che l'email della settimana 48 sia arrivata e che i link agli EVENT.md si aprano
+       per tutti i destinatari (repository privato: ogni collega deve essere collaboratore).
+    2. Registrare l'attività con il comando del README (sezione "Esecuzione automatica"), con
+       `-StartWhenAvailable` per recuperare l'esecuzione se il PC era spento.
+    3. Fare una prova manuale: `powershell -ExecutionPolicy Bypass -File scripts\weekly-radar.ps1`
+       e controllare `data/weekly-radar.log`.
+
+    Requisiti: Docker Desktop avviato all'accesso a Windows; git con credenziali salvate per il
+    push senza richieste interattive.
+  note: ''
+- id: B-006
+  titolo: Generare e inviare il digest della settimana 49 (30/11–6/12)
+  tipo: step
+  stato: aperto
+  priorita: alta
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Non è ancora stato generato né inviato. Con Docker avviato da almeno 10 minuti (il worker
+    deve aver letto le newsletter fino al 6/12) eseguire:
+    `powershell -ExecutionPolicy Bypass -File scripts\weekly-radar.ps1 -Week 2026-W49`
+
+    Controllare poi `radar/digests/2026-W49.md`: gli eventi che continuano dalla settimana 48
+    devono riusare la stessa cartella (stesso slug) con le nuove fonti aggiunte.
+  note: ''
+- id: B-007
+  titolo: Aggiungere fonti primarie (blog ufficiali, release GitHub, paper)
+  tipo: miglioramento
+  stato: aperto
+  priorita: alta
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Problema: oggi le notizie arrivano da fonti di seconda mano (TLDR, AlphaSignal, Medium) e
+    Medium porta molti articoli generici in cima alla classifica. Per notizie come "AWS ha un
+    nuovo modello" o "è uscito il nuovo OCR di Qwen" servono le fonti originali.
+
+    Cosa fare:
+    1. Trovare e VERIFICARE gli URL RSS/Atom (aprirli e controllare che rispondano) di: blog
+       Anthropic, OpenAI, Google DeepMind/Research, AWS Machine Learning, Hugging Face blog,
+       Meta AI, Mistral, Qwen.
+    2. Aggiungerli in `config.yaml` → `feeds` (formato rss normale, non `tldr`).
+    3. Release GitHub dei progetti seguiti: feed `https://github.com/<owner>/<repo>/releases.atom`
+       (es. Ollama, vLLM, llama.cpp, LangGraph). Valutare un tipo item `release`.
+    4. Hugging Face Daily Papers e arXiv (cs.AI, cs.CL, cs.RO): RSS arXiv per categoria, con
+       `max_items` basso e parole chiave strette per non far salire i costi.
+    5. Rivedere `interests.keywords`/`exclude` e la soglia `digest.min_relevance` dopo una
+       settimana di dati.
+
+    Accettazione: nel digest compaiono notizie da fonti primarie con link all'annuncio ufficiale;
+    costo settimanale ancora sotto 1 €.
+  note: ''
+- id: B-008
+  titolo: Estrarre il testo dai PDF della biblioteca
+  tipo: miglioramento
+  stato: aperto
+  priorita: media
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    L'import della cartella `libri` ignora 60 file, quasi tutti PDF (libri e paper): non sono
+    ricercabili né collegabili agli eventi.
+
+    Cosa fare:
+    1. Scegliere una libreria locale senza servizi esterni (es. pypdf o pymupdf) e aggiungerla con
+       `uv add`, aggiornando uv.lock.
+    2. In `radar.import_library` estendere i suffissi a `.pdf`: estrarre il testo pagina per
+       pagina, saltare i PDF senza testo (scansioni) segnalandoli.
+    3. Nessuna chiamata LLM: i PDF restano item `reference`, solo indicizzati per la ricerca.
+    4. Attenzione alla dimensione (limite attuale 5 MB): per i libri lunghi alzare il limite solo
+       per i PDF o dividerli.
+    5. Test con un PDF piccolo in fixtures.
+
+    Nota: i libri sono per uso personale, non vanno nei digest condivisi.
+  note: ''
+- id: B-009
+  titolo: Pagina dei digest e degli eventi nel sito
+  tipo: miglioramento
+  stato: aperto
+  priorita: media
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Oggi digest ed eventi si leggono solo come file (`radar/`) o nell'email. La specifica F2
+    prevedeva il feed "Novità" per eventi.
+
+    Cosa fare:
+    1. Nuova pagina "Digest" in ui.py: selettore settimana (tabella `digests`), contenuto
+       Markdown, pulsanti "Rigenera" (comando digest) e "Invia email" (send-digest) con conferma.
+    2. Pagina evento: spiegazione (`events.explanation`), fonti in ordine di data, link.
+    3. Stati letto/ignorato/importante per evento (nuova colonna o tabella, migrazione 0004).
+    4. Aggiungere la pagina al test test_ui.py.
+  note: ''
+- id: B-010
+  titolo: Server MCP per interrogare il radar da Claude Code (fase F3)
+  tipo: miglioramento
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Claude Code legge già i file in `radar/`, quindi questo serve solo per la ricerca semantica
+    ("cosa è uscito su agenti di coding nelle ultime 4 settimane?").
+
+    Cosa fare (dettagli in SPECIFICA_V2 §8):
+    1. Servizio `mcp` nel Compose con l'SDK MCP ufficiale per Python, trasporto stdio.
+    2. Tool di sola lettura: get_weekly_digest, list_new_events, get_event, search,
+       get_document, get_entity. Ogni risposta con document_id, version_id, URL, timestamp.
+    3. Istruzioni di configurazione per Claude Code e Claude Desktop su Windows nel README.
+  note: ''
+- id: B-011
+  titolo: Leggere le newsletter senza RSS dalla casella Gmail del radar (fase F4)
+  tipo: miglioramento
+  stato: aperto
+  priorita: media
+  difficolta: alta
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Medium Daily Digest e altre newsletter arrivano solo via email.
+
+    Cosa fare:
+    1. Inoltrare le newsletter a newsdocumenti@gmail.com (filtro Gmail o iscrizione diretta).
+    2. Lettura via IMAP (imap.gmail.com, stessa password per le app) delle email non lette di
+       mittenti in lista bianca configurata in config.yaml.
+    3. Ogni email diventa un documento `newsletter_issue`; ogni notizia/link un item
+       (riusare la logica di split_issue o un parser per mittente).
+    4. Segnare le email come lette solo dopo il salvataggio; contenuti trattati come dati.
+  note: ''
+- id: B-012
+  titolo: Avvisi immediati per le notizie molto rilevanti (Telegram o ntfy)
+  tipo: miglioramento
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Oggi si riceve solo il digest del lunedì. Per notizie con rilevanza molto alta (es. ≥ 0,85)
+    inviare subito un avviso breve (titolo, una riga, link).
+
+    Cosa fare: canale configurabile (ntfy è il più semplice, Telegram con bot), limite di avvisi
+    al giorno, registro in `notifications` per non ripetere.
+    Twitter/X escluso: API a pagamento e restrittiva.
+  note: ''
+- id: B-013
+  titolo: 'Portare il radar al team: server condiviso e modello aziendale (fase F5)'
+  tipo: miglioramento
+  stato: aperto
+  priorita: bassa
+  difficolta: alta
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Oggi tutto dipende dal portatile acceso il lunedì.
+
+    Cosa fare:
+    1. Endpoint Qwen aziendale: LLM_PROVIDER=openai-compatible + PROVIDER_BASE_URL; prezzi a 0
+       in config.yaml → pricing.
+    2. Server condiviso (VM aziendale) con lo stesso Compose; verificare PRIMA che YouTube non
+       blocchi le trascrizioni dall'IP del server.
+    3. Profili di interessi per persona (tabella `interests`), MCP via HTTP.
+  note: ''
+- id: B-014
+  titolo: Alcune fonti primarie non si scaricano (es. z.ai/blog/glm-5.4)
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    `read_external` fallisce (ValueError) su pagine costruite in JavaScript o senza testo
+    estraibile: l'evento resta con la sola fonte della newsletter e la sezione "Come iniziare" è
+    povera.
+
+    Cosa fare: registrare il motivo preciso dell'errore negli eventi (oggi solo un print nel log),
+    provare un secondo tentativo con il link al repository GitHub se presente, mostrare
+    nell'EVENT.md quali fonti non sono state lette.
+  note: ''
+- id: B-015
+  titolo: I file delle fonti primarie hanno come titolo l'URL
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    In `radar/events/*/sources/` gli articoli originali si chiamano ad esempio
+    `02-https-cognition-com-blog-swe-2-1.md` e nell'elenco fonti compare l'URL come titolo,
+    perché `read_external` usa l'URL finale come titolo delle pagine web.
+
+    Cosa fare: estrarre il `<title>` (o og:title) della pagina in `read_external`, con l'URL come
+    ripiego; poi `knowledge-rag export-radar` per riscrivere i file.
+  note: ''
+- id: B-016
+  titolo: Medium porta in classifica articoli generici
+  tipo: problema
+  stato: aperto
+  priorita: media
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Il feed per tag `artificial-intelligence` di Medium produce soprattutto opinioni e guide
+    generiche; consumano budget e occupano "Altre notizie".
+
+    Cosa fare: dopo B-007 valutare se ridurre `max_items` di Medium, stringere le parole chiave o
+    escludere novelty=opinion dal digest; in alternativa sostituirlo con il Medium Daily Digest
+    via email (B-011).
+  note: ''
+- id: B-017
+  titolo: Blocchi di YouTube sulle trascrizioni e fallback con Whisper locale
+  tipo: miglioramento
+  stato: aperto
+  priorita: bassa
+  difficolta: alta
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Le trascrizioni arrivano dai sottotitoli via youtube-transcript-api. Rischi: blocco dell'IP
+    con molti video, video senza sottotitoli.
+
+    Cosa fare solo se il problema si presenta: fallback opzionale con faster-whisper (modello
+    medium, int8, GPU GTX 1060) per i video senza sottotitoli, dietro un flag. Non usare il
+    wrapper transcribe-anything (vedi briefing-transcribe-anything.md).
+  note: ''
+- id: B-018
+  titolo: Il test test_namespace_isolation fallisce dentro il container
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Nel container il .env imposta EMBEDDING_DIMENSIONS=1024, lo stesso valore che il test usa per
+    cambiare namespace, quindi il confronto risulta uguale. In CI passa.
+
+    Cosa fare: nel test usare un valore diverso (es. 768) oppure fissare le impostazioni di
+    embedding nella fixture `cfg`. Intanto lanciare i test con `env -i` come nel README.
+  note: ''
+- id: B-019
+  titolo: Il comando digest e il worker possono analizzare la stessa notizia insieme
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    `digest` analizza prima le notizie in coda mentre il worker fa lo stesso. Se entrambi
+    prendono lo stesso elemento, la seconda chiamata trova la prenotazione "reserved" in
+    provider_calls e l'elemento conta un tentativo fallito (non si paga due volte).
+
+    Cosa fare: prendere gli elementi con un lock (`FOR UPDATE SKIP LOCKED` o advisory lock per
+    item) in `enrich_pending`, oppure far fare l'analisi solo al worker e far aspettare il digest.
+  note: ''
+- id: B-020
+  titolo: Pagina "Problematiche e miglioramenti" nel sito
+  tipo: miglioramento
+  stato: chiuso
+  priorita: media
+  difficolta: bassa
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
+  descrizione: |-
+    Elenco di problemi e passi con descrizione, tipo, difficoltà, priorità, stato e date,
+    salvato in docs/backlog.yaml (nel repository) e modificabile dal sito.
+  note: ''
