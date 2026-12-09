@@ -35,7 +35,8 @@ def public_addresses(url):
     addresses = {item[4][0] for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
     if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
         raise UnsafeURL("Source resolves to a private, local, or reserved address")
-    return sorted(addresses)
+    # IPv4 first: Docker networks usually have no IPv6 route ("Network is unreachable").
+    return sorted(addresses, key=lambda ip: (ipaddress.ip_address(ip).version, ip))
 
 
 def fetch_public(url, max_bytes=1_000_000):

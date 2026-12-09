@@ -1,5 +1,6 @@
 """Radar ingestion (feeds, newsletter issues, library) and LLM enrichment of news items."""
 
+import logging
 import uuid
 from datetime import UTC, timedelta
 from pathlib import Path
@@ -22,14 +23,59 @@ from knowledge_rag.feeds import (
     split_issue,
     strip_html,
 )
-from knowledge_rag.ingestion.web import fetch_public
+from knowledge_rag.ingestion.web import fetch_public, read_external
 from knowledge_rag.models import Document, Enrichment, Feed, Item, Version, now
 from knowledge_rag.providers import BudgetExceeded, RetryableProviderError
 from knowledge_rag.storage import save_document, source_lock
 
 LIBRARY_SUFFIXES = {".md", ".txt"}
 MAX_LIBRARY_BYTES = 5_000_000
+# PDFs (books, papers) are larger; text beyond MAX_PDF_CHARS is not indexed.
+MAX_PDF_BYTES = 100_000_000
+MAX_PDF_CHARS = 2_000_000
 MAX_ITEM_ATTEMPTS = 3
+# Feeds with `fetch_article: true` whose entry has less text than this get the article page.
+ARTICLE_MIN_CHARS = 500
+MAX_ARTICLE_CHARS = 20_000
+
+
+def pdf_pages(path, max_chars=MAX_PDF_CHARS):
+    """Text of each PDF page as segments (empty for scans without a text layer)."""
+    from pypdf import PdfReader
+
+    # Font warnings ("fontTools is required ...") are frequent and not actionable here.
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
+    reader = PdfReader(path)
+    pages, total = [], 0
+    for number, page in enumerate(reader.pages, start=1):
+        try:
+            text = page.extract_text() or ""
+            # NUL bytes and lone surrogates appear in some PDFs; PostgreSQL rejects both.
+            text = text.replace("\x00", " ").encode("utf-8", "ignore").decode("utf-8")
+            text = " ".join(text.split())
+        except Exception:  # A single broken page must not lose the whole book.
+            text = ""
+        if text:
+            pages.append({"text": text, "page": number})
+            total += len(text)
+        if total >= max_chars:
+            break
+    return pages
+
+
+def _file_signature(path):
+    stat = path.stat()
+    return f"{stat.st_size}:{int(stat.st_mtime)}"
+
+
+def _unchanged(factory, key, signature):
+    """True if the file was already imported with the same size and modification time."""
+    with factory() as session:
+        document = session.scalar(select(Document).where(Document.source_key == key))
+        if document is None or document.active_version_id is None:
+            return False
+        version = session.get(Version, document.active_version_id)
+        return (version.metadata_json or {}).get("file_signature") == signature
 
 
 def aware(value):
@@ -49,7 +95,7 @@ def ensure_item(session, document, kind, key, **fields):
 
 
 # --------------------------------------------------------------------------- RSS feeds
-def sync_feeds(factory, cfg, config, fetch=fetch_public, enqueue=None):
+def sync_feeds(factory, cfg, config, fetch=fetch_public, enqueue=None, read=read_external):
     """Read every configured feed; new entries become documents/items or issue jobs."""
     errors = []
     for spec in config.get("feeds", []) or []:
@@ -96,19 +142,34 @@ def sync_feeds(factory, cfg, config, fetch=fetch_public, enqueue=None):
                         f"issue:{entry['link']}",
                     )
                 continue
-            save_feed_entry(factory, cfg, feed_id, name, entry)
+            save_feed_entry(
+                factory, cfg, feed_id, name, entry, spec.get("fetch_article", False), read
+            )
         with factory.begin() as session:
             feed = session.get(Feed, feed_id)
             feed.last_checked_at, feed.last_error = now(), None
     return errors
 
 
-def save_feed_entry(factory, cfg, feed_id, feed_name, entry):
+def save_feed_entry(
+    factory, cfg, feed_id, feed_name, entry, fetch_article=False, read=read_external
+):
     body = strip_html(entry.get("content") or entry.get("summary") or "")
     link = clean_url(entry["link"])
+    key = f"rss:{entry['guid']}"
+    if fetch_article and len(body) < ARTICLE_MIN_CHARS:
+        # Title-only feeds (e.g. Hugging Face blog): read the article once, when it is new.
+        # Later syncs leave it alone, otherwise the short feed text would replace the article.
+        with factory() as session:
+            if session.scalar(select(Document.id).where(Document.source_key == key)):
+                return
+        try:
+            body = read(link)["text"][:MAX_ARTICLE_CHARS] or body
+        except Exception as exc:  # Keep the short entry; enrichment may still filter it.
+            print(f"Articolo non letto ({feed_name}): {link}: {type(exc).__name__}")
     text = f"{entry['title']}\n\n{body}".strip()
     data = {
-        "source_key": f"rss:{entry['guid']}",
+        "source_key": key,
         "source_type": "rss_article",
         "title": entry["title"],
         "url": link,
@@ -195,26 +256,50 @@ def import_library(factory, cfg, config):
     if not root.is_dir():
         raise ValueError(f"Library folder not found: {root} (check LIBRARY_HOST_DIR in .env)")
     excluded = {part.casefold() for part in spec.get("exclude_dirs", [])}
-    imported = skipped = 0
+    imported = skipped = unchanged = 0
+    problems = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
         if not path.is_file() or any(p.casefold() in excluded for p in relative.parts[:-1]):
             continue
-        if (
-            path.suffix.casefold() not in LIBRARY_SUFFIXES
-            or path.stat().st_size > MAX_LIBRARY_BYTES
+        suffix, size = path.suffix.casefold(), path.stat().st_size
+        is_pdf = suffix == ".pdf"
+        if not (
+            (suffix in LIBRARY_SUFFIXES and size <= MAX_LIBRARY_BYTES)
+            or (is_pdf and size <= MAX_PDF_BYTES)
         ):
             skipped += 1
             continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        if not text.strip():
-            skipped += 1
-            continue
-        meta = parse_library_note(text)
+        key = f"library:{relative.as_posix()}"
+        segments = None
+        if is_pdf:
+            signature = _file_signature(path)
+            # Extracting a book takes seconds: skip it when the file did not change.
+            if _unchanged(factory, key, signature):
+                unchanged += 1
+                continue
+            try:
+                segments = pdf_pages(path)
+            except Exception as exc:  # Encrypted or damaged PDF: report it, keep going.
+                problems.append(f"{relative.as_posix()}: {type(exc).__name__}")
+                skipped += 1
+                continue
+            if not segments:
+                problems.append(f"{relative.as_posix()}: nessun testo (scansione?)")
+                skipped += 1
+                continue
+            text = "\n\n".join(s["text"] for s in segments)
+            meta = {"title": "", "url": "", "published_at": None}
+        else:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            if not text.strip():
+                skipped += 1
+                continue
+            meta = parse_library_note(text)
         folders = list(relative.parts[:-1])
         data = {
-            "source_key": f"library:{relative.as_posix()}",
-            "source_type": "library_note",
+            "source_key": key,
+            "source_type": "library_pdf" if is_pdf else "library_note",
             "title": meta["title"] or path.stem,
             "url": meta["url"],
             "text": text,
@@ -227,22 +312,33 @@ def import_library(factory, cfg, config):
                 "language": "unknown",
             },
         }
-        with factory.begin() as session:
-            document, _ = save_document(session, cfg, data)
-            ensure_item(
-                session,
-                document,
-                "library",
-                f"doc:{document.id}",
-                title=data["title"],
-                url=meta["url"],
-                source_name="Biblioteca: " + ("/".join(folders) or "radice"),
-                published_at=meta["published_at"],
-                state="reference",
-                metadata_json={"tags": folders},
-            )
+        if segments:
+            data["segments"] = segments
+            data["metadata"]["file_signature"] = signature
+            data["metadata"]["pages"] = len(segments)
+        try:
+            with factory.begin() as session:
+                document, _ = save_document(session, cfg, data)
+                ensure_item(
+                    session,
+                    document,
+                    "library",
+                    f"doc:{document.id}",
+                    title=data["title"],
+                    url=meta["url"],
+                    source_name="Biblioteca: " + ("/".join(folders) or "radice"),
+                    published_at=meta["published_at"],
+                    state="reference",
+                    metadata_json={"tags": folders},
+                )
+        except Exception as exc:  # One unreadable file must not stop the rest of the library.
+            problems.append(f"{relative.as_posix()}: {type(exc).__name__}: {str(exc)[:120]}")
+            skipped += 1
+            continue
         imported += 1
-    return {"imported": imported, "skipped": skipped}
+    for problem in problems:
+        print(f"Biblioteca, file non importato: {problem}")
+    return {"imported": imported, "skipped": skipped, "unchanged": unchanged, "problems": problems}
 
 
 # ------------------------------------------------------------------------- enrichment

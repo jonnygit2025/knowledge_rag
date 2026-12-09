@@ -42,6 +42,21 @@ def test_urls_preserve_query_and_reject_mixed_dns(monkeypatch):
         public_addresses("https://example.com")
 
 
+def test_ipv4_addresses_come_first(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **kw: [
+            (0, 0, 0, "", ("2a00:1450:4002:410::2003", 443, 0, 0)),
+            (0, 0, 0, "", ("34.149.100.209", 443)),
+        ],
+    )
+    assert public_addresses("https://deepmind.google") == [
+        "34.149.100.209",
+        "2a00:1450:4002:410::2003",
+    ]
+
+
 class MetadataFixture:
     def resolve_channel(self, ref):
         return {"id": "UCfixture", "name": "Fixture", "playlist": "UUfixture"}

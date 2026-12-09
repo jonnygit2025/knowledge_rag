@@ -4,6 +4,7 @@ from streamlit.testing.v1 import AppTest
 
 from knowledge_rag import backlog
 from knowledge_rag.jobs import load_demo
+from knowledge_rag.models import Digest, Notification
 
 
 def test_ui_pages_render(factory, cfg, monkeypatch):
@@ -27,10 +28,16 @@ def test_ui_pages_render(factory, cfg, monkeypatch):
             }
         ],
     )
+    with factory.begin() as session:
+        session.add(Digest(week="2026-W49", content="# Radar\n\n1. [Evento](../events/e/EVENT.md)"))
+        session.add(
+            Notification(week="2026-W49", channel="email", recipient="a@example.com", state="sent")
+        )
     path = Path(__file__).resolve().parents[1] / "src/knowledge_rag/ui.py"
     app = AppTest.from_file(str(path), default_timeout=15).run()
     assert not app.exception
     for page in (
+        "Digest",
         "Archivio",
         "Grafo",
         "Chat",

@@ -15,15 +15,60 @@ include_live: false
 fetch_external: false
 max_external_links: 5
 
-# --- Feed RSS/Atom. format: tldr = ogni voce è un numero da dividere in notizie.
-feeds: []
-# Esempio:
-# feeds:
-#   - name: TLDR AI
-#     url: https://tldr.tech/api/rss/ai
-#     format: tldr
-#   - name: AlphaSignal
-#     url: https://alphasignal.ai/feed.xml
+# --- Feed RSS/Atom.
+#   format: tldr        ogni voce è un numero della newsletter da dividere in notizie
+#   max_items: 20       voci lette per feed a ogni controllo (default 100)
+#   fetch_article: true se la voce ha poco testo, scarica una volta l'articolo originale
+# Anthropic e Meta AI non pubblicano un feed RSS. Indirizzi verificati a dicembre 2026.
+feeds:
+  - name: TLDR AI
+    url: https://tldr.tech/api/rss/ai
+    format: tldr
+  - name: AlphaSignal
+    url: https://alphasignal.ai/feed.xml
+  # --- Fonti primarie: blog ufficiali (fetch_article = scarica l'articolo se il feed ha solo il titolo)
+  - name: OpenAI News
+    url: https://openai.com/news/rss.xml
+    max_items: 20
+    fetch_article: true
+  - name: Google DeepMind
+    url: https://deepmind.google/blog/rss.xml
+    max_items: 20
+    fetch_article: true
+  - name: Google Research
+    url: https://research.google/blog/rss/
+    max_items: 20
+    fetch_article: true
+  - name: Google AI
+    url: https://blog.google/technology/ai/rss/
+    max_items: 20
+    fetch_article: true
+  - name: AWS Machine Learning
+    url: https://aws.amazon.com/blogs/machine-learning/feed/
+    max_items: 20
+  - name: Hugging Face Blog
+    url: https://huggingface.co/blog/feed.xml
+    max_items: 20
+    fetch_article: true
+  - name: Mistral AI
+    url: https://mistral.ai/rss.xml
+    max_items: 20
+    fetch_article: true
+  # --- Paper: i più votati del giorno su Hugging Face (con abstract)
+  - name: Hugging Face Daily Papers
+    url: https://papers.takara.ai/api/feed
+    max_items: 20
+  # --- Release dei progetti seguiti (https://github.com/<owner>/<repo>/releases.atom)
+  - name: "Release: Ollama"
+    url: https://github.com/ollama/ollama/releases.atom
+  - name: "Release: vLLM"
+    url: https://github.com/vllm-project/vllm/releases.atom
+  - name: "Release: Transformers"
+    url: https://github.com/huggingface/transformers/releases.atom
+# Paper grezzi di arXiv (molti al giorno, in ordine non di importanza): usare con max_items basso.
+#  - name: arXiv cs.CL
+#    url: https://rss.arxiv.org/rss/cs.CL
+#    max_items: 10
 
 # --- Biblioteca personale (montata in /app/data/libri, vedi LIBRARY_HOST_DIR in .env).
 library:

@@ -31,14 +31,16 @@ Il primo build scarica dipendenze e immagini. Gli export si trovano in `data/exp
 
 La direzione v2 è descritta in [docs/SPECIFICA_V2.md](docs/SPECIFICA_V2.md). La fase 1 aggiunge:
 
-- **Fonti**: canali YouTube con data minima per canale (`since`), feed RSS/Atom (AlphaSignal, Medium per tag), numeri di newsletter divisi in singole notizie (`format: tldr`), biblioteca personale di note `.md`/`.txt`.
+- **Fonti**: canali YouTube con data minima per canale (`since`), feed RSS/Atom (newsletter come AlphaSignal; fonti primarie come i blog di OpenAI, Google, AWS, Hugging Face e Mistral, Hugging Face Daily Papers, le release GitHub dei progetti seguiti), numeri di newsletter divisi in singole notizie (`format: tldr`), biblioteca personale di note `.md`/`.txt` e PDF.
+- **Feed con solo il titolo** (es. blog di Hugging Face): con `fetch_article: true` l'articolo originale viene scaricato una volta, quando la notizia è nuova, così può essere analizzato.
 - **Elementi** (`items`): l'unità di notizia (video, articolo, notizia di newsletter). La biblioteca è solo riferimento: ricercabile, mai inviata all'LLM.
+- **PDF della biblioteca**: testo estratto in locale pagina per pagina (`pypdf`, fino a 2 milioni di caratteri per file). Un PDF già importato con la stessa dimensione e data di modifica non viene riletto; le scansioni senza testo vengono segnalate nel log. La prima importazione di molti libri richiede alcuni minuti.
 - **Arricchimento** con LLM (Anthropic o endpoint OpenAI-compatible): riassunto in italiano, tipo di novità, argomenti, entità, rilevanza rispetto agli interessi. Le interpretazioni sono separate dal testo della fonte.
 - **Budget in euro**: ogni chiamata è prenotata con una stima prudente prima dell'invio e poi registrata con i token dichiarati dal provider. Superato il tetto mensile l'arricchimento si ferma; gli elementi restano in coda.
 - **Embedding locali** (es. Qwen3-Embedding con Ollama): gratuiti, non contano nel budget.
 - Pagina **Radar** nella UI e comandi `radar`, `enrich`, `library`, `costs`, `reset-items`.
 
-PDF della biblioteca, eventi, digest settimanale, server MCP e avvisi email sono le fasi successive.
+Eventi, digest settimanale ed email sono la fase 2 (sotto); server MCP e avvisi immediati le fasi successive.
 
 ### Configurazione su Windows
 
@@ -143,13 +145,15 @@ Nel `.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`,
 
 ```powershell
 $action  = New-ScheduledTaskAction -Execute "powershell.exe" `
-  -Argument "-ExecutionPolicy Bypass -File `"$PWD\scripts\weekly-radar.ps1`"" -WorkingDirectory $PWD
+  -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$PWD\scripts\weekly-radar.ps1`"" -WorkingDirectory $PWD
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At 7am
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 Register-ScheduledTask -TaskName "Knowledge RAG - radar settimanale" -Action $action -Trigger $trigger -Settings $settings
 ```
 
-`-StartWhenAvailable` recupera l'esecuzione se alle 7:00 il PC era spento. Docker Desktop deve essere avviato.
+`-StartWhenAvailable` recupera l'esecuzione se alle 7:00 il PC era spento. Se Docker Desktop non è attivo lo script lo avvia e aspetta fino a 3 minuti. Serve che l'utente abbia fatto l'accesso a Windows e che git possa fare push senza chiedere la password.
+
+Nella UI la pagina **Digest** mostra per ogni settimana gli eventi con spiegazione e fonti, il testo del digest e quante email sono state inviate.
 
 ## Problematiche e miglioramenti (stato del lavoro)
 

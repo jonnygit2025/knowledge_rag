@@ -12,6 +12,18 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+function Test-DockerEngine {
+    # In Windows PowerShell 5.1 stderr of a native command can stop the script under "Stop".
+    $ErrorActionPreference = "Continue"
+    try {
+        docker info *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 $log = Join-Path $repo "data\weekly-radar.log"
@@ -21,6 +33,18 @@ Start-Transcript -Path $log -Append | Out-Null
 try {
     $weekArgs = @()
     if ($Week) { $weekArgs = @("--week", $Week) }
+
+    # At 07:00 Docker Desktop may not be running yet: start it and wait for the engine.
+    if (-not (Test-DockerEngine)) {
+        $desktop = Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe"
+        if (Test-Path $desktop) { Start-Process $desktop }
+        $deadline = (Get-Date).AddMinutes(3)
+        do {
+            Start-Sleep -Seconds 10
+            $ready = Test-DockerEngine
+        } while (-not $ready -and (Get-Date) -lt $deadline)
+        if (-not $ready) { throw "Docker non risponde dopo 3 minuti" }
+    }
 
     docker compose up -d
     if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }

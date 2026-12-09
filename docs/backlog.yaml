@@ -64,11 +64,11 @@ voci:
 - id: B-005
   titolo: Registrare l'esecuzione automatica del lunedì nel Pianificatore attività
   tipo: step
-  stato: aperto
+  stato: chiuso
   priorita: alta
   difficolta: bassa
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
   descrizione: |-
     Obiettivo: ogni lunedì alle 7:00 il PC esegue `scripts/weekly-radar.ps1`, che genera il
     digest della settimana precedente, fa commit e push della sola cartella `radar/` e poi invia
@@ -84,15 +84,19 @@ voci:
 
     Requisiti: Docker Desktop avviato all'accesso a Windows; git con credenziali salvate per il
     push senza richieste interattive.
-  note: ''
+  note: |-
+    Attività "Knowledge RAG - radar settimanale" registrata: lunedì alle 7:00, recupero se il PC era
+    spento, limite 2 ore. Prima esecuzione automatica: lunedì 14/12/2026.
+    Lo script ora avvia da solo Docker Desktop se non è attivo (attesa massima 3 minuti).
+    Controllare il 14/12 data/weekly-radar.log e l'arrivo dell'email della settimana 50.
 - id: B-006
   titolo: Generare e inviare il digest della settimana 49 (30/11–6/12)
   tipo: step
-  stato: aperto
+  stato: chiuso
   priorita: alta
   difficolta: bassa
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-07
+  data_chiusura: 2026-12-07
   descrizione: |-
     Non è ancora stato generato né inviato. Con Docker avviato da almeno 10 minuti (il worker
     deve aver letto le newsletter fino al 6/12) eseguire:
@@ -100,15 +104,17 @@ voci:
 
     Controllare poi `radar/digests/2026-W49.md`: gli eventi che continuano dalla settimana 48
     devono riusare la stessa cartella (stesso slug) con le nuove fonti aggiunte.
-  note: ''
+  note: |-
+    Generato e inviato lunedì 7/12 con lo script: commit e7a2095, 28 eventi, email arrivata a 2
+    destinatari (la settimana 48 era andata a 3: controllare MAIL_TO se ne manca uno).
 - id: B-007
   titolo: Aggiungere fonti primarie (blog ufficiali, release GitHub, paper)
   tipo: miglioramento
-  stato: aperto
+  stato: chiuso
   priorita: alta
   difficolta: media
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
   descrizione: |-
     Problema: oggi le notizie arrivano da fonti di seconda mano (TLDR, AlphaSignal, Medium) e
     Medium porta molti articoli generici in cima alla classifica. Per notizie come "AWS ha un
@@ -128,15 +134,22 @@ voci:
 
     Accettazione: nel digest compaiono notizie da fonti primarie con link all'annuncio ufficiale;
     costo settimanale ancora sotto 1 €.
-  note: ''
+  note: |-
+    Aggiunti in config.yaml (e in config.example.yaml) 11 feed verificati: OpenAI News, Google DeepMind,
+    Google Research, Google AI, AWS Machine Learning, Hugging Face Blog, Mistral AI, Hugging Face Daily
+    Papers, release GitHub di Ollama, vLLM e Transformers. Primo giro: 188 notizie.
+    Nuova opzione `fetch_article: true`: per i feed con solo il titolo scarica l'articolo una volta.
+    Corretto il download dai domini Google (provava l'indirizzo IPv6, che Docker non raggiunge).
+    Anthropic e Meta AI non hanno un feed RSS; il blog Qwen su GitHub è fermo ad agosto 2025.
+    Resta da fare la revisione di soglie e parole chiave dopo una settimana: voce B-022.
 - id: B-008
   titolo: Estrarre il testo dai PDF della biblioteca
   tipo: miglioramento
-  stato: aperto
+  stato: chiuso
   priorita: media
   difficolta: media
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
   descrizione: |-
     L'import della cartella `libri` ignora 60 file, quasi tutti PDF (libri e paper): non sono
     ricercabili né collegabili agli eventi.
@@ -152,15 +165,19 @@ voci:
     5. Test con un PDF piccolo in fixtures.
 
     Nota: i libri sono per uso personale, non vanno nei digest condivisi.
-  note: ''
+  note: |-
+    Estrazione locale con pypdf: 55 PDF importati (prima importazione circa 7 minuti, poi circa 20
+    secondi perché i file invariati non vengono riletti). Puliti i caratteri che PostgreSQL rifiuta
+    (NUL, surrogati). Un file illeggibile viene segnalato nel log e non blocca gli altri.
+    Gli embedding dei libri vengono calcolati in background dal worker.
 - id: B-009
   titolo: Pagina dei digest e degli eventi nel sito
   tipo: miglioramento
-  stato: aperto
+  stato: chiuso
   priorita: media
   difficolta: media
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-09
   descrizione: |-
     Oggi digest ed eventi si leggono solo come file (`radar/`) o nell'email. La specifica F2
     prevedeva il feed "Novità" per eventi.
@@ -171,7 +188,10 @@ voci:
     2. Pagina evento: spiegazione (`events.explanation`), fonti in ordine di data, link.
     3. Stati letto/ignorato/importante per evento (nuova colonna o tabella, migrazione 0004).
     4. Aggiungere la pagina al test test_ui.py.
-  note: ''
+  note: |-
+    Nuova pagina "Digest" nel sito: selettore della settimana, numero di eventi ed email inviate,
+    eventi con spiegazione e fonti numerate, testo del digest con link a GitHub.
+    Gli stati letto/ignorato e i pulsanti "Rigenera"/"Invia" non sono stati fatti: voce B-021.
 - id: B-010
   titolo: Server MCP per interrogare il radar da Claude Code (fase F3)
   tipo: miglioramento
@@ -259,7 +279,9 @@ voci:
     Cosa fare: registrare il motivo preciso dell'errore negli eventi (oggi solo un print nel log),
     provare un secondo tentativo con il link al repository GitHub se presente, mostrare
     nell'EVENT.md quali fonti non sono state lette.
-  note: ''
+  note: |-
+    Il 9/12 corretto un caso diverso: i domini Google fallivano perché si provava prima l'indirizzo
+    IPv6. Il problema di z.ai (pagina senza testo leggibile) resta aperto.
 - id: B-015
   titolo: I file delle fonti primarie hanno come titolo l'URL
   tipo: problema
@@ -350,4 +372,42 @@ voci:
   descrizione: |-
     Elenco di problemi e passi con descrizione, tipo, difficoltà, priorità, stato e date,
     salvato in docs/backlog.yaml (nel repository) e modificabile dal sito.
+  note: ''
+- id: B-021
+  titolo: 'Pagina Digest: stati letto/ignorato e pulsanti Rigenera e Invia'
+  tipo: miglioramento
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Parte rimasta di B-009.
+
+    Cosa fare:
+    1. Stato per evento (nuovo, letto, importante, ignorato): nuova colonna in `events` o tabella
+       dedicata, con la migrazione 0004.
+    2. Pulsanti "Rigenera digest" e "Invia email" nella pagina Digest, con conferma. La
+       generazione dura alcuni minuti: metterla in coda come job del worker, non eseguirla
+       dentro la pagina.
+    3. Aggiornare test_ui.py.
+  note: ''
+- id: B-022
+  titolo: Rivedere soglie e parole chiave dopo una settimana con le fonti primarie
+  tipo: step
+  stato: aperto
+  priorita: media
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Dal 9/12 arrivano circa 190 notizie in più dalle fonti primarie (blog, paper, release).
+
+    Cosa fare dopo il digest del 14/12 (settimana 50):
+    1. Controllare nella pagina Digest se le notizie ufficiali compaiono tra gli eventi e se ci
+       sono doppioni (stessa novità da blog e da newsletter: devono finire nello stesso evento).
+    2. Controllare il costo della settimana con `knowledge-rag costs` (obiettivo sotto 1 €).
+    3. Se le release GitHub (Ollama, vLLM, Transformers) generano rumore, ridurre `max_items` o
+       toglierle; valutare `interests.keywords`/`exclude` e `digest.min_relevance`.
+    4. Decidere su Medium (voce B-016).
   note: ''

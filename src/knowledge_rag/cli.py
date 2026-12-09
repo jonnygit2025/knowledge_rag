@@ -129,7 +129,10 @@ def ask(question: str):
 def library():
     """Import/refresh the personal library folder now (no paid calls)."""
     result = import_library(session_factory(), settings(), load_config(settings()))
-    typer.echo(f"Importati/verificati: {result['imported']} · ignorati: {result['skipped']}")
+    typer.echo(
+        f"Importati/verificati: {result['imported']} · PDF invariati: {result['unchanged']}"
+        f" · ignorati: {result['skipped']}"
+    )
 
 
 @app.command()

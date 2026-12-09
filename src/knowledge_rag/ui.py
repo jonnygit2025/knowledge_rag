@@ -11,16 +11,19 @@ from sqlalchemy import select
 from knowledge_rag import backlog
 from knowledge_rag.config import settings
 from knowledge_rag.db import session_factory
+from knowledge_rag.events import SECTIONS, source_line, week_title
 from knowledge_rag.export import markdown
 from knowledge_rag.graph import graph_rows
 from knowledge_rag.jobs import enqueue, enqueue_sync, load_config, retry_job
 from knowledge_rag.models import (
     Channel,
     Correction,
+    Digest,
     Document,
     DocumentLink,
     Job,
     Manifest,
+    Notification,
     Outbox,
     ProviderCall,
     Segment,
@@ -32,6 +35,7 @@ from knowledge_rag.providers import Providers, month_spend
 from knowledge_rag.radar import item_counts, radar_rows
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.vectors import VectorIndex
+from knowledge_rag.weekly import event_sources, week_events
 
 ROME = ZoneInfo("Europe/Rome")
 
@@ -70,6 +74,7 @@ def main():
         "Apri",
         [
             "Radar",
+            "Digest",
             "Novità",
             "Archivio",
             "Grafo",
@@ -93,6 +98,8 @@ def main():
     with factory() as session:
         if page == "Radar":
             radar_view(session, cfg)
+        elif page == "Digest":
+            digest_view(session, cfg)
         elif page == "Novità":
             news(session, cfg)
         elif page == "Archivio":
@@ -186,6 +193,80 @@ def radar_view(session, cfg):
     st.caption(
         "Riassunti, argomenti e rilevanza sono interpretazioni del modello, non parole della fonte. "
         "Una fonte nuova può parlare di una tecnologia già esistente."
+    )
+
+
+def digest_view(session, cfg):
+    st.subheader("Digest settimanali")
+    digests = session.scalars(select(Digest).order_by(Digest.week.desc())).all()
+    if not digests:
+        st.info(
+            "Nessun digest ancora generato. Ogni lunedì lo crea scripts/weekly-radar.ps1, "
+            "oppure: docker compose exec worker knowledge-rag digest"
+        )
+        return
+    digest = st.selectbox("Settimana", digests, format_func=lambda d: week_title(d.week))
+    base = cfg.radar_public_url.rstrip("/")
+    events = week_events(session, digest.week)
+    sent = session.scalars(
+        select(Notification).where(
+            Notification.week == digest.week, Notification.channel == "email"
+        )
+    ).all()
+    delivered = [n for n in sent if n.state == "sent"]
+    columns = st.columns(3)
+    columns[0].metric("Eventi", len(events))
+    columns[1].metric("Email inviate", len(delivered))
+    columns[2].metric("Generato", local(digest.updated_at))
+    for failed in (n for n in sent if n.state == "error"):
+        st.warning(f"Email non inviata a un destinatario: {failed.last_error}")
+    if base:
+        st.markdown(f"[Apri il digest su GitHub]({base}/digests/{digest.week}.md)")
+    events_tab, text_tab = st.tabs(["Eventi", "Testo del digest"])
+    with events_tab:
+        for number, event in enumerate(events, 1):
+            explanation = event.explanation or {}
+            with st.container(border=True):
+                st.markdown(f"**{number}. {event.title}**")
+                if explanation.get("one_liner"):
+                    st.write(explanation["one_liner"])
+                sources = event_sources(session, event)
+                weeks = (
+                    "dal " + week_title(event.first_week) if event.first_week != digest.week else ""
+                )
+                st.caption(
+                    " · ".join(
+                        part
+                        for part in (
+                            f"{len(sources)} fonti",
+                            weeks,
+                            "spiegazione mancante" if not explanation.get("what") else "",
+                            f"cartella radar/events/{event.slug}",
+                        )
+                        if part
+                    )
+                )
+                with st.expander("Spiegazione e fonti"):
+                    for key, heading in SECTIONS:
+                        if explanation.get(key):
+                            st.markdown(f"##### {heading}")
+                            st.markdown(explanation[key])
+                    st.markdown("##### Fonti")
+                    st.markdown(
+                        "\n".join(f"- {source_line(n, s)}" for n, s in enumerate(sources, 1))
+                    )
+                    if base:
+                        st.markdown(f"[EVENT.md su GitHub]({base}/events/{event.slug}/EVENT.md)")
+    with text_tab:
+        content = digest.content
+        # Links in the file are relative to radar/digests/: point them to GitHub when known.
+        if base:
+            content = content.replace("](../events/", f"]({base}/events/")
+        st.markdown(content)
+    st.caption(
+        "Rigenerare o inviare: docker compose exec worker knowledge-rag digest --week "
+        f"{digest.week} · send-digest --week {digest.week} (ogni destinatario lo riceve una "
+        "sola volta, --force per rinviarlo)."
     )
 
 

@@ -11,7 +11,16 @@ from sqlalchemy import func, select
 
 from knowledge_rag.ingestion.youtube import TranscriptUnavailable
 from knowledge_rag.jobs import acquire_transcript, claim_job, run_sync, sync_channels
-from knowledge_rag.models import Document, Enrichment, Feed, Item, Job, ProviderCall, Video
+from knowledge_rag.models import (
+    Document,
+    Enrichment,
+    Feed,
+    Item,
+    Job,
+    ProviderCall,
+    Version,
+    Video,
+)
 from knowledge_rag.providers import BudgetExceeded, Providers
 from knowledge_rag.radar import enrich_pending, import_library, process_issue, radar_rows
 
@@ -81,6 +90,36 @@ def test_feeds_create_items_once_and_queue_issues(factory, cfg):
         assert len(jobs) == 1
 
 
+def test_title_only_feed_reads_the_article_once(factory, cfg):
+    from knowledge_rag.jobs import enqueue
+    from knowledge_rag.radar import sync_feeds
+
+    config = {
+        "feeds": [{"name": "HF blog", "url": "https://hf.example/feed", "fetch_article": True}]
+    }
+    body = rss(("Agents that wake up", "https://hf.example/blog/cuga", "hf1", RECENT, ""))
+    reads = []
+
+    def read(url):
+        reads.append(url)
+        return {"text": "Full article about CUGA agents. " * 30}
+
+    for _ in range(2):
+        sync_feeds(
+            factory,
+            cfg,
+            config,
+            fetch=lambda url, max_bytes=0: (body, url, "xml"),
+            enqueue=enqueue,
+            read=read,
+        )
+    assert reads == ["https://hf.example/blog/cuga"]
+    with factory() as session:
+        item = session.scalar(select(Item))
+        version = session.get(Version, session.get(Document, item.document_id).active_version_id)
+        assert "Full article about CUGA" in version.corrected_text
+
+
 def test_one_broken_feed_does_not_block_others(factory, cfg):
     write_config(
         cfg,
@@ -141,7 +180,9 @@ def test_library_import_reference_only(factory, cfg, tmp_path):
     (root / "README.md").write_text("# Senza data\n\nContenuto.", encoding="utf-8")
     (root / "OCR" / "libro.pdf").write_bytes(b"%PDF-1.4")
     config = {"library": {"enabled": True, "path": str(root)}}
-    assert import_library(factory, cfg, config) == {"imported": 2, "skipped": 1}
+    result = import_library(factory, cfg, config)
+    assert (result["imported"], result["skipped"]) == (2, 1)
+    assert [p.split(":")[0] for p in result["problems"]] == ["OCR/libro.pdf"]
     assert import_library(factory, cfg, config)["imported"] == 2
     with factory() as session:
         items = {i.title: i for i in session.scalars(select(Item))}
@@ -151,6 +192,69 @@ def test_library_import_reference_only(factory, cfg, tmp_path):
         assert items["Nota OCR"].published_at is not None
         assert items["Senza data"].published_at is None
         assert count(session, Document) == 2
+
+
+def make_pdf(*pages):
+    """Minimal valid PDF, one text line per page (no PDF library needed to write it)."""
+    count_pages = len(pages)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids ["
+        + b" ".join(f"{3 + 2 * i} 0 R".encode() for i in range(count_pages))
+        + f"] /Count {count_pages} >>".encode(),
+    ]
+    font = 3 + 2 * count_pages
+    for i, text in enumerate(pages):
+        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R"
+            f" /Resources << /Font << /F1 {font} 0 R >> >> >>".encode()
+        )
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return bytes(out)
+
+
+def test_library_imports_pdf_text_once(factory, cfg, tmp_path, monkeypatch):
+    import knowledge_rag.radar as radar
+
+    root = tmp_path / "libri"
+    (root / "rag").mkdir(parents=True)
+    pdf = root / "rag" / "Mastering RAG.pdf"
+    pdf.write_bytes(make_pdf("Retrieval augmented generation", "Chunking strategies"))
+    (root / "rag" / "scan.pdf").write_bytes(make_pdf("", ""))
+    config = {"library": {"enabled": True, "path": str(root)}}
+
+    result = import_library(factory, cfg, config)
+    assert (result["imported"], result["unchanged"]) == (1, 0)
+    assert result["problems"] == ["rag/scan.pdf: nessun testo (scansione?)"]
+    with factory() as session:
+        item = session.scalar(select(Item))
+        assert (item.title, item.kind, item.state) == ("Mastering RAG", "library", "reference")
+        document = session.get(Document, item.document_id)
+        assert document.source_type == "library_pdf"
+        version = session.get(Version, document.active_version_id)
+        assert "Chunking strategies" in version.corrected_text
+        assert version.metadata_json["pages"] == 2
+
+    # Same book again: no second extraction (a scan without text is cheap and is re-checked).
+    def pages(path):
+        if path.name != "scan.pdf":
+            pytest.fail(f"re-extracted {path.name}")
+        return []
+
+    monkeypatch.setattr(radar, "pdf_pages", pages)
+    assert import_library(factory, cfg, config)["unchanged"] == 1
 
 
 def anthropic_cfg(cfg, **extra):
