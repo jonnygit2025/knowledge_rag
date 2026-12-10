@@ -209,7 +209,11 @@ voci:
     2. Tool di sola lettura: get_weekly_digest, list_new_events, get_event, search,
        get_document, get_entity. Ogni risposta con document_id, version_id, URL, timestamp.
     3. Istruzioni di configurazione per Claude Code e Claude Desktop su Windows nel README.
-  note: ''
+  note: |-
+    11/12: fatto in gran parte con B-028: servizio `mcp` (HTTP su localhost e stdio) con
+    search, get_document, get_weekly_digest e gli strumenti del grafo (graph_related, graph_node,
+    graph_advice, graph_path, graph_areas, graph_area, graph_stats). Mancano list_new_events,
+    get_event, get_entity e le istruzioni per Claude Desktop.
 - id: B-011
   titolo: Leggere le newsletter senza RSS dalla casella Gmail del radar (fase F4)
   tipo: miglioramento
@@ -343,6 +347,7 @@ voci:
     trascritti in italiano corretto e rianalizzati sul testo completo.
     PyAV fissato a 15.x: la 16 non è compatibile con faster-whisper 1.2.
     Controllare con `knowledge-rag transcripts` che la coda Whisper si svuoti.
+    Codice nel commit 10ccb5f (whisper.py, jobs.py, servizio transcriber, migrazioni 0004-0007).
 - id: B-018
   titolo: Il test test_namespace_isolation fallisce dentro il container
   tipo: problema
@@ -451,6 +456,7 @@ voci:
     12 ore), il secondo pure, i successivi sono stati rimandati dall'interruttore senza chiamare
     YouTube. Aggiunto l'interruttore: dopo un blocco gli altri riprovi dello stesso giro aspettano
     la pausa e il tentativo non viene contato. Test anche su PostgreSQL (migrazione 0004).
+    Codice nel commit 10ccb5f.
 - id: B-024
   titolo: Proxy per le richieste a YouTube quando il blocco dell'IP persiste
   tipo: miglioramento
@@ -486,3 +492,113 @@ voci:
     individuate per allora: GenericProxyConfig/WebshareProxyConfig di youtube-transcript-api e
     `proxy` di yt-dlp con un solo URL segreto nel .env; i cookie di un account sono da evitare
     (rischio per l'account).
+- id: B-025
+  titolo: Robustezza di Whisper e dei riprovi, trascrizione apribile dal Radar
+  tipo: miglioramento
+  stato: chiuso
+  priorita: alta
+  difficolta: alta
+  data_inizio: 2026-12-09
+  data_chiusura: 2026-12-10
+  descrizione: |-
+    Lavoro fatto insieme a B-017 e B-023 e finito nel commit 10ccb5f, oltre a quanto descritto
+    in quelle voci.
+
+    1. Whisper: al massimo `whisper.batch` (30) job in attesa insieme; pausa di 3 ore del
+       transcriber se YouTube blocca anche il download audio; se gli ultimi 5 job falliscono
+       parte un solo job di prova alla volta; video in diretta o senza audio ricontrollati una
+       volta al giorno per 14 giorni senza consumare tentativi.
+    2. Pagina Elaborazioni: avvisi per Whisper in pausa, Whisper che fallisce sempre e job in
+       attesa da più di un'ora (transcriber non attivo). "Ritenta" mostra l'errore invece di
+       bloccare la pagina; su un video già trascritto sostituisce il testo solo se migliore
+       (sottotitoli automatici < Whisper < sottotitoli dell'autore, mai un import a mano).
+    3. Migrazioni 0005 (ora dell'ultimo blocco, per la pausa), 0006 (indice su job_steps) e
+       0007 (stato "postponed" per i video mai chiesti; video "pending" rimasti senza job
+       rimessi nei riprovi).
+    4. Rianalisi quando arriva la trascrizione: l'analisi nuova sostituisce quella fatta sulla
+       sola descrizione; se il transcriber cambia il testo durante l'analisi, l'elemento viene
+       rianalizzato; Radar e digest restano coerenti (un elemento già filtrato non torna).
+    5. Radar: riga "Testo: ..." con l'origine (Whisper, sottotitoli, import) e pulsante
+       "Leggi la trascrizione" che apre il documento nell'Archivio.
+    6. Comandi `knowledge-rag transcripts` (con `--retry-now`) e `knowledge-rag transcriber`;
+       README aggiornato; test in test_radar_db.py e test_ui.py.
+  note: Commit 10ccb5f.
+- id: B-026
+  titolo: Aggiungere singoli video YouTube e studiarli (Archivio, add-video, Whisper con vocabolario)
+  tipo: miglioramento
+  stato: chiuso
+  priorita: alta
+  difficolta: media
+  data_inizio: 2026-12-10
+  data_chiusura: 2026-12-10
+  descrizione: |-
+    Oltre ai canali seguiti, l'app serve a studiare video scelti a mano e a interrogarli
+    (Chat, `knowledge-rag ask`, Claude Code sui file in data/exports).
+
+    1. Comando `knowledge-rag add-video LINK...` e modulo "Aggiungi video YouTube" nell'Archivio:
+       link youtu.be, watch, shorts, live o ID; un link errato, privato o una diretta non
+       bloccano gli altri. Il canale è registrato ma non seguito.
+    2. `--whisper` / casella: trascrizione locale anche se ci sono i sottotitoli automatici.
+    3. `whisper.vocabulary`: nomi passati a Whisper come contesto ("Claude Code" e non
+       "CloudCode", "Anthropic" e non "Antropic").
+    4. "Ritenta" su un job Whisper lo riesegue anche se il video ha già un testo (tenuto solo se
+       non peggiore).
+    5. Testo diviso in paragrafi nell'Archivio e negli export Markdown.
+  note: |-
+    Primi 8 video aggiunti il 10/12 (second brain con Claude e Obsidian, LangChain/LangGraph):
+    sottotitoli automatici subito, poi Whisper con vocabolario per tutti.
+    I video aggiunti a mano vengono analizzati come gli altri: entrano nel digest solo se
+    pubblicati nella settimana del digest (quelli vecchi no).
+- id: B-027
+  titolo: Grafo della conoscenza delle fonti ufficiali, con consigli, citazioni e aree
+  tipo: miglioramento
+  stato: in corso
+  priorita: alta
+  difficolta: alta
+  data_inizio: 2026-12-10
+  descrizione: |-
+    Sostituisce la vecchia pagina Grafo (4 nomi da catalogo) con un grafo vero, interrogabile
+    dall'agente da terminale e dall'app. Studio in docs/STUDIO_GRAFO.md (strada C).
+
+    1. Tabelle derivate kg_* (migrazione 0008): estrazioni, nodi, collegamenti, evidenze, aree.
+    2. Estrazione con Haiku: entità, relazioni con predicati fissi, nodi "consiglio" (come fare);
+       ogni evidenza è una citazione verificata sul testo, con minuto e link per i video.
+    3. Fonti: canali seguiti, video aggiunti, blog e feed ufficiali, pagine, biblioteca.
+       Newsletter e aggregatori solo come segnalazioni sul nodo.
+    4. Aree dichiarate (graph.areas) + aree trovate (Louvain) battezzate dal modello.
+    5. CLI `knowledge-rag graph build|cerca|nodo|consigli|percorso|aree|area|stato` (JSON).
+    6. Pagina Grafo: mappa vis-network per area, ricerca per problema, scheda nodo, consigli,
+       aree, percorso, confronto con l'esperimento Graphify.
+    7. Pulizia dei nomi: alias (graph.aliases + data/graph_aliases.yaml) che riportano
+       "Cloud Code" a "Claude Code" senza toccare le citazioni; `graph doppioni` propone le
+       coppie, `graph unisci A B` le unisce (e ricorda l'alias); glossary in config.yaml per
+       correggere il testo dei documenti nuovi.
+    8. Estrazione con il piano Claude (Sonnet, effort high) invece della chiave API:
+       `graph pro-export`, `python scripts/graph_pro.py` sul PC, `graph pro-import`.
+       La chiave API (Haiku) resta per i documenti nuovi e per battezzare le aree.
+  note: |-
+    10/12: costruito sugli 8 video aggiunti a mano: 193 nodi, 325 collegamenti, 74 consigli,
+    13 aree, circa 0,04 EUR. Da fare: estensione a tutte le fonti (stima: 596 documenti,
+    ~16,6 milioni di caratteri, ~1.600 chiamate, ~3 EUR con Haiku; con il piano Pro a tranche,
+    oltre metà è biblioteca); estrazione automatica dei nuovi documenti nel worker; server MCP
+    (B-010).
+- id: B-028
+  titolo: Servizi separati per immagine (ui, worker, scheduler, mcp, transcriber)
+  tipo: miglioramento
+  stato: chiuso
+  priorita: media
+  difficolta: media
+  data_inizio: 2026-12-11
+  data_chiusura: 2026-12-11
+  descrizione: |-
+    Pensato per passare il progetto a un collega o a un GitLab aziendale: un servizio per
+    compito, aggiornabile da solo, con le sole dipendenze che usa.
+
+    1. Dipendenze per servizio: Streamlit solo nella UI (extra `ui`), SDK MCP solo in `mcp`
+       (extra `mcp`), CUDA solo nel transcriber; il gruppo dev le ha tutte per i test.
+    2. Servizio `scheduler` (`knowledge-rag scheduler [--once]`): accoda soltanto la
+       sincronizzazione periodica; il worker non decide più quando sincronizzare.
+    3. Servizio `mcp` (`knowledge-rag mcp`): sola lettura, solo 127.0.0.1, Host non locali rifiutati.
+  note: |-
+    Dimensioni delle immagini: worker, scheduler e init 915 MB, mcp 981 MB, ui 1,81 GB
+    (Streamlit pesa circa 900 MB).

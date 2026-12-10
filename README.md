@@ -20,7 +20,7 @@ Dopo la migrazione e l’indicizzazione dei tre documenti sintetici, aprire **ht
 Provare:
 
 1. **Archivio:** testo originale, testo normalizzato, versioni, segmenti temporali e Markdown scaricabile.
-2. **Grafo:** selezionare il primo documento; ogni relazione mostra citazione, `document_id`, `version_id` e `chunk_id`.
+2. **Grafo:** mappa delle fonti ufficiali divisa in aree (colori), con i consigli pratici; ogni nodo e collegamento mostra la citazione e, per i video, il minuto. Va prima costruito (vedi "Grafo della conoscenza").
 3. **Chat:** chiedere «Come vengono usati PostgreSQL e Qdrant?». Senza LLM vengono restituiti passaggi citati; non una risposta generata.
 4. **Elaborazioni:** verificare gli eventi dell’outbox con stato `done`.
 5. Riavviare `docker compose restart worker ui`: archivio e indici devono persistere.
@@ -169,6 +169,38 @@ stesso su ogni computer.
   cosa manca".
 - **A mano:** il file è YAML leggibile; i valori ammessi sono elencati in cima.
 
+## Servizi (Docker)
+
+| Servizio | Cosa fa | Aggiornare solo lui |
+|---|---|---|
+| `postgres`, `qdrant` | dati e indice vettoriale | (immagini ufficiali) |
+| `init` | migrazioni all'avvio, poi si ferma | — |
+| `worker` | esegue i lavori in coda: trascrizioni, chunk, embedding, analisi, indicizzazione, export | `docker compose up -d --build worker` |
+| `scheduler` | solo il lavoro periodico: accoda la sincronizzazione dei canali | `… --build scheduler` |
+| `ui` | pagine Streamlit | `… --build ui` |
+| `mcp` | server MCP di sola lettura per Claude Code (ricerca, documenti, grafo) | `… --build mcp` |
+| `transcriber` | Whisper sulla GPU (profilo `whisper`) | `… --build transcriber` |
+
+Un solo Dockerfile e un solo `uv.lock`: ogni servizio porta solo ciò che gli serve
+(`UV_EXTRAS` in `compose.yaml`: Streamlit solo nella UI, l'SDK MCP solo in `mcp`, CUDA solo nel
+transcriber). Il codice è un unico pacchetto Python: i servizi condividono database e moduli, non
+si parlano per rete. Lo scheduler non fa lavoro: se ne può fare a meno con un'esecuzione
+pianificata di `knowledge-rag scheduler --once`.
+
+### Server MCP per Claude Code
+
+Il servizio `mcp` ascolta solo su `127.0.0.1:8765` e non scrive nulla (nessuno strumento
+modifica, ritira, accoda o spende). Collegarlo una volta:
+
+```powershell
+claude mcp add --transport http knowledge http://localhost:8765/mcp
+```
+
+Strumenti: `graph_related` (problema → argomenti, consigli con minuto e citazione, fonti),
+`graph_node`, `graph_advice`, `graph_path`, `graph_areas`, `graph_area`, `graph_stats`,
+`search` (passaggi citati), `get_document` (testo intero a pezzi), `get_weekly_digest`.
+Senza HTTP: `docker compose run --rm -T mcp knowledge-rag mcp --stdio`.
+
 ## Aggiornare il codice già clonato
 
 ```powershell
@@ -235,6 +267,24 @@ docker compose exec worker knowledge-rag transcripts --retry-now  # accoda subit
 docker compose logs -f transcriber                                # avanzamento di Whisper
 ```
 
+### Aggiungere singoli video (fuori dai canali seguiti)
+
+Per studiare un video preciso senza seguire tutto il suo canale: **Archivio → Aggiungi video YouTube** (un link per riga, anche Shorts), oppure
+
+```powershell
+docker compose exec worker knowledge-rag add-video https://youtu.be/ID1 https://youtube.com/shorts/ID2
+docker compose exec worker knowledge-rag add-video --whisper https://youtu.be/ID1   # testo più leggibile
+```
+
+Il video segue lo stesso percorso degli altri: sottotitoli (o Whisper se bloccati), analisi nel Radar, indicizzazione per la Chat. Il canale viene registrato ma non seguito. Con `--whisper` (o la casella nella pagina) il video viene trascritto anche in locale: punteggiatura e nomi migliori dei sottotitoli automatici, che vengono sostituiti; i sottotitoli scritti dall'autore e i testi importati restano. `whisper.vocabulary` in `config.yaml` elenca i nomi da scrivere giusti (default: Claude, Claude Code, Anthropic, Obsidian, LangChain...). Per rifare una trascrizione Whisper (ad esempio dopo aver cambiato il vocabolario): **Elaborazioni → Ritenta** sul job `whisper`.
+
+Il testo di ogni documento è in `data/exports/<document_id>.md` (diviso in paragrafi), il percorso che `add-video` stampa. Per far studiare un argomento a Claude Code:
+
+```powershell
+docker compose exec worker knowledge-rag ask "come si costruisce un second brain con Claude Code?"   # passaggi citati
+rg -l "Obsidian" data/exports    # poi leggere i file trovati
+```
+
 Per sostituire un testo mancante, usare **Archivio → Importa** e inserire l’ID del video nel campo apposito, oppure:
 
 ```powershell
@@ -243,6 +293,34 @@ docker compose exec worker knowledge-rag import /app/data/imports/sottotitoli.sr
 ```
 
 Se il video è già stato scoperto, l’import ne conserva ID interno, titolo, canale e data di pubblicazione. Supportati TXT, MD, SRT, VTT e JSON strutturato; massimo 5 MB. Il nome del file è l’identità predefinita per import manuali. `--source-key manual:mia-fonte` permette di mantenerla esplicita. Il JSON di `tests/fixtures/demo.json` documenta il formato: ogni import JSON contiene **un oggetto documento**, mentre la fixture demo è un elenco caricato dal comando `demo`.
+
+
+## Grafo della conoscenza
+
+Il grafo collega argomenti (strumenti, librerie, modelli, aziende, persone, concetti, metodi) e
+**consigli pratici** estratti dalle fonti ufficiali: video dei canali seguiti e video aggiunti a
+mano, blog e feed ufficiali, pagine primarie, biblioteca. Newsletter e aggregatori (TLDR,
+AlphaSignal, Medium) non diventano nodi: compaiono come *segnalazioni* sul nodo di cui parlano.
+Ogni nodo e collegamento ha una citazione copiata dalla fonte (quelle non verificabili sono
+scartate) e, per i video, il link al minuto esatto. Le aree sono di due tipi: quelle dichiarate
+in `graph.areas` e quelle trovate sui collegamenti (Louvain), battezzate dal modello.
+
+```powershell
+docker compose exec worker knowledge-rag graph build --youtube <link> --dry-run   # stima
+docker compose exec worker knowledge-rag graph build --youtube <link>             # estrae (Haiku)
+docker compose exec worker knowledge-rag graph build --all --limit 50            # fonti ufficiali
+docker compose exec worker knowledge-rag graph cerca "come dare memoria a Claude Code"
+docker compose exec worker knowledge-rag graph nodo Graphify
+docker compose exec worker knowledge-rag graph consigli --testo obsidian
+docker compose exec worker knowledge-rag graph percorso Obsidian LangGraph
+docker compose exec worker knowledge-rag graph aree [--ricalcola]
+docker compose exec worker knowledge-rag graph stato
+```
+
+L'output è JSON: Claude Code può usarlo direttamente da terminale. Un documento già estratto non
+viene ripagato (salvo `--force`); se ne esce una nuova versione si rifà. I documenti ritirati
+dall'Archivio spariscono dal grafo. La pagina **Grafo** dell'app mostra la stessa cosa: mappa
+interattiva, ricerca per problema, scheda del nodo, consigli, aree, percorso tra due nodi.
 
 ## Fonti esterne e correzioni
 

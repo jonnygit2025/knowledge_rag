@@ -18,6 +18,7 @@ from knowledge_rag.ingestion.youtube import (
     TranscriptUnavailable,
     YouTubeMetadata,
     YouTubeTranscripts,
+    parse_video_id,
 )
 from knowledge_rag.models import (
     Channel,
@@ -62,10 +63,17 @@ WHISPER_DEFAULTS = {
     "compute_type": "int8",
     "max_minutes": 120,
     "batch": 30,  # Whisper jobs waiting at most at a time (no burst of audio downloads)
+    # Names Whisper should spell right (it hears "Cloud Code" for Claude Code): given to the
+    # model as context before the audio. Empty: no hint.
+    "vocabulary": (
+        "Claude, Claude Code, Anthropic, OpenAI, ChatGPT, Gemini, Obsidian, GitHub, Karpathy, "
+        "LangChain, LangGraph, LangSmith, RAG, LLM, MCP, Ollama, Hugging Face."
+    ),
 }
 # Videos waiting for a caption retry: refused by YouTube, an unexpected error, or a first
 # request postponed by the circuit breaker (never asked: "postponed", not "blocked").
 RETRY_STATUSES = ("blocked", "temporary_error", "postponed")
+MANUAL_WHISPER_MINUTES = 600  # length limit of a Whisper job asked by the user
 WORKER_SKIPS = ("whisper",)  # handled only by the transcriber service
 WHISPER_ROUNDS = 3  # Whisper jobs per video: the first one and two more, a day apart
 # In the error of a Whisper job whose audio download YouTube blocked: starts a pause of the
@@ -700,6 +708,139 @@ def finish_job(factory, cfg, claimed, error=None, note=None):
         )
 
 
+def store_video(session, config, channel_id, video_data):
+    """Save one video (new or known), queue its captions and keep its document and links."""
+    source_lock(session, video_data["youtube_video_id"])
+    video = session.scalar(
+        select(Video).where(Video.youtube_video_id == video_data["youtube_video_id"])
+    )
+    if video is None:
+        video = Video(channel_id=channel_id, **video_data)
+        session.add(video)
+        session.flush()
+    if video.acquisition_status == "pending":
+        enqueue(
+            session,
+            "transcript",
+            {"video_id": str(video.id)},
+            f"transcript:{video.id}",
+        )
+    # Capture descriptions/references even if captions are unavailable.
+    document = session.scalar(
+        select(Document).where(Document.source_key == f"youtube:{video.youtube_video_id}")
+    )
+    if document is None:
+        document = Document(
+            source_key=f"youtube:{video.youtube_video_id}",
+            source_type="youtube_transcript",
+            title=video.title,
+            url=video.url,
+            video_id=video.id,
+        )
+        session.add(document)
+        session.flush()
+    for encountered, canonical in extract_urls(video.description)[
+        : config.get("max_external_links", 5)
+    ]:
+        link = add_link(session, document, encountered, canonical)
+        if config.get("fetch_external", False) and link.status == "pending":
+            enqueue(
+                session,
+                "external",
+                {"link_id": str(link.id)},
+                f"external:{link.id}",
+            )
+    return video
+
+
+def add_videos(factory, cfg, references, metadata=None, whisper=False):
+    """Add single videos by URL or id, outside the configured channels.
+
+    Their channel is recorded (not added to config.yaml, so it is not followed); each new
+    video gets its caption job, then the usual path: retries, Whisper, analysis.
+    `whisper`: also queue a local Whisper transcription (better punctuation and names than
+    automatic captions); it replaces automatic captions, never the author's or an import.
+    Returns one dict per reference: id, title, outcome, document_id (None if not added).
+    """
+    config = load_config(cfg)
+    results, ids = [], []
+    for reference in references:
+        try:
+            video_id = parse_video_id(reference)
+        except ValueError as exc:
+            results.append({"id": reference, "title": None, "outcome": str(exc)})
+            continue
+        if video_id not in ids:
+            ids.append(video_id)
+    if not ids:
+        return results
+    own = metadata is None
+    metadata = metadata or YouTubeMetadata(cfg.youtube_api_key.get_secret_value())
+    try:
+        found = {v["youtube_video_id"]: v for v in metadata.videos_by_id(ids)}
+    finally:
+        if own:
+            metadata.close()
+    whisper_on = whisper_settings(config)["enabled"]
+    for video_id in ids:
+        result = {"id": video_id, "title": None, "outcome": "", "document_id": None}
+        results.append(result)
+        data = found.get(video_id)
+        if data is None:
+            result["outcome"] = "non trovato su YouTube (privato, rimosso o ID errato)"
+            continue
+        result["title"] = data["title"]
+        channel_data = data.pop("channel")
+        data.pop("duration", None)
+        if data.pop("is_live", False):
+            result["outcome"] = "diretta in corso o programmata: riprovare quando è finita"
+            continue
+        with factory.begin() as session:
+            source_lock(session, channel_data["id"])
+            channel = session.scalar(
+                select(Channel).where(Channel.youtube_channel_id == channel_data["id"])
+            )
+            if channel is None:
+                channel = Channel(
+                    youtube_channel_id=channel_data["id"],
+                    name=channel_data["name"],
+                    uploads_playlist_id=channel_data["playlist"],
+                )
+                session.add(channel)
+                session.flush()
+            known = session.scalar(select(Video.id).where(Video.youtube_video_id == video_id))
+            video = store_video(session, config, channel.id, data)
+            document = session.scalar(
+                select(Document).where(Document.source_key == f"youtube:{video_id}")
+            )
+            result["document_id"] = str(document.id)
+            outcome = ["già presente" if known else "aggiunto"]
+            if not document.enabled:
+                outcome.append("ritirato dall'Archivio: ripristinarlo da lì per usarlo")
+            if whisper:
+                if not whisper_on:
+                    outcome.append("Whisper non attivo (whisper.enabled in config.yaml)")
+                elif (track := _active_track(session, video.id)) in ("whisper", "manual") or (
+                    track is None and video.acquisition_status == "ready"  # imported text
+                ):
+                    outcome.append("testo già migliore dei sottotitoli automatici")
+                else:
+                    # Asked by the user: as Ritenta (no length limit, replaces automatic captions).
+                    job, created = enqueue_new(
+                        session,
+                        "whisper",
+                        {"video_id": str(video.id), "manual": True},
+                        f"whisper:{video.id}",
+                    )
+                    outcome.append(
+                        "Whisper in coda"
+                        if created or job.state in ("pending", "retry", "running")
+                        else f"Whisper già eseguito ({job.state}): Elaborazioni → Ritenta"
+                    )
+            result["outcome"] = ", ".join(outcome)
+    return results
+
+
 def sync_channels(factory, cfg, metadata=None, channels=None):
     config = load_config(cfg)
     own = metadata is None
@@ -749,50 +890,7 @@ def sync_channels(factory, cfg, metadata=None, channels=None):
                     "duration", None
                 )  # Shorts are included; duration alone cannot identify them.
                 with factory.begin() as session:
-                    source_lock(session, video_data["youtube_video_id"])
-                    video = session.scalar(
-                        select(Video).where(
-                            Video.youtube_video_id == video_data["youtube_video_id"]
-                        )
-                    )
-                    if video is None:
-                        video = Video(channel_id=channel_id, **video_data)
-                        session.add(video)
-                        session.flush()
-                    if video.acquisition_status == "pending":
-                        enqueue(
-                            session,
-                            "transcript",
-                            {"video_id": str(video.id)},
-                            f"transcript:{video.id}",
-                        )
-                    # Capture descriptions/references even if captions are unavailable.
-                    document = session.scalar(
-                        select(Document).where(
-                            Document.source_key == f"youtube:{video.youtube_video_id}"
-                        )
-                    )
-                    if document is None:
-                        document = Document(
-                            source_key=f"youtube:{video.youtube_video_id}",
-                            source_type="youtube_transcript",
-                            title=video.title,
-                            url=video.url,
-                            video_id=video.id,
-                        )
-                        session.add(document)
-                        session.flush()
-                    for encountered, canonical in extract_urls(video.description)[
-                        : config.get("max_external_links", 5)
-                    ]:
-                        link = add_link(session, document, encountered, canonical)
-                        if config.get("fetch_external", False) and link.status == "pending":
-                            enqueue(
-                                session,
-                                "external",
-                                {"link_id": str(link.id)},
-                                f"external:{link.id}",
-                            )
+                    store_video(session, config, channel_id, video_data)
             with factory.begin() as session:
                 session.get(Channel, channel_id).last_checked_at = now()
     finally:
@@ -922,7 +1020,12 @@ def acquire_transcript(factory, cfg, video_id, provider=None, source="captions",
         if source == "whisper":
             from knowledge_rag.ingestion.whisper import WhisperTranscripts
 
-            result = (provider or WhisperTranscripts(whisper_settings(config))).fetch(video_url)
+            spec = whisper_settings(config)
+            if manual:
+                # Asked by the user for this video (add-video --whisper, Ritenta): the length
+                # limit, meant for live replays found by the channel sync, does not apply.
+                spec = {**spec, "max_minutes": max(spec["max_minutes"], MANUAL_WHISPER_MINUTES)}
+            result = (provider or WhisperTranscripts(spec)).fetch(video_url)
         else:
             result = (provider or YouTubeTranscripts()).fetch(
                 external_id, config.get("languages", ["it", "en"])
@@ -943,7 +1046,9 @@ def acquire_transcript(factory, cfg, video_id, provider=None, source="captions",
             if ready and not refresh:
                 return NOT_RUN  # a text arrived meanwhile: no verdict on Whisper itself
             if exc.status == "whisper_skipped":
-                return  # e.g. longer than whisper.max_minutes: retrying would not help
+                # E.g. longer than whisper.max_minutes: retrying would not help. Said in the
+                # job's last step (a ready video shows no last_error).
+                return f"Whisper non eseguito: {exc}"
             if exc.status == "whisper_later":
                 # Its quick retries would not help (a live stream lasts hours): failed at
                 # once, a new round a day later.
@@ -1139,7 +1244,9 @@ def execute_job(factory, cfg, claimed):
             factory, cfg, payload["video_id"], manual=payload.get("manual", False)
         )
     elif kind == "whisper":
-        return acquire_transcript(factory, cfg, payload["video_id"], source="whisper")
+        return acquire_transcript(
+            factory, cfg, payload["video_id"], source="whisper", manual=payload.get("manual", False)
+        )
     elif kind == "import":
         root = cfg.import_dir.resolve()
         path = (root / payload["filename"]).resolve()
@@ -1229,8 +1336,10 @@ def retry_job(session, job_id):
     if job.payload.get("probe"):
         # Asked by the user: a real attempt again, counted as usual if it fails.
         job.payload = {k: v for k, v in job.payload.items() if k != "probe"}
-    if job.kind == "transcript":
-        # Asked by the user: runs even during the pause after a YouTube block.
+    if job.kind in ("transcript", "whisper"):
+        # Asked by the user: captions run even during the pause after a YouTube block, and
+        # either one fetches the text again for a video that has one (e.g. Whisper again
+        # with whisper.vocabulary); the new text is kept only if not worse.
         job.payload = {**job.payload, "manual": True}
 
 
@@ -1415,13 +1524,22 @@ def transcriber(factory, cfg, once=False):
             time.sleep(15)
 
 
-def worker(factory, cfg, index, once=False):
-    next_sync = next_enrich = 0
+def scheduler(factory, cfg, once=False):
+    """Periodic work, nothing else: it only queues jobs (the worker runs them, so a worker
+    can be stopped or replaced without losing the schedule, and this one can be swapped for
+    a cron/CI schedule running `knowledge-rag scheduler --once`)."""
     while True:
-        if cfg.startup_sync and time.monotonic() >= next_sync:
+        if cfg.startup_sync:
             with factory.begin() as session:
                 enqueue_sync(session, cfg)
-            next_sync = time.monotonic() + cfg.sync_interval_minutes * 60
+        if once:
+            return
+        time.sleep(60)
+
+
+def worker(factory, cfg, index, once=False):
+    next_enrich = 0
+    while True:
         claimed = claim_job(factory, cfg)
         if claimed:
             run_claimed(factory, cfg, claimed)

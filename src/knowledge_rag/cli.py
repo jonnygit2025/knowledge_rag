@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from knowledge_rag.export import export_all
 from knowledge_rag.ingestion.manual import read_manual
 from knowledge_rag.jobs import (
     RETRY_STATUSES,
+    add_videos,
     busy_transcript_videos,
     enqueue_sync,
     import_data,
@@ -29,7 +31,7 @@ from knowledge_rag.jobs import (
     worker,
 )
 from knowledge_rag.models import Job, Outbox, Video, now
-from knowledge_rag.providers import Providers, month_spend
+from knowledge_rag.providers import BudgetExceeded, Providers, month_spend
 from knowledge_rag.radar import enrich_pending, import_library, item_counts, radar_rows, reset_items
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.storage import withdraw_document
@@ -74,11 +76,262 @@ def sync():
         typer.echo(f"job_id={job.id} state={job.state}")
 
 
+@app.command("add-video")
+def add_video(
+    references: list[str],
+    whisper: bool = typer.Option(
+        False, help="Trascrivi anche con Whisper: testo migliore dei sottotitoli automatici"
+    ),
+):
+    """Add single YouTube videos by URL or id (also Shorts) and queue their transcription."""
+    cfg = settings()
+    for result in add_videos(session_factory(), cfg, references, whisper=whisper):
+        title = f": {result['title']}" if result["title"] else ""
+        typer.echo(f"{result['id']} {result['outcome']}{title}")
+        if result.get("document_id"):
+            typer.echo(f"    testo: {cfg.export_dir / (result['document_id'] + '.md')}")
+    typer.echo('Stato: knowledge-rag transcripts · domande: knowledge-rag ask "..."')
+
+
+graph_app = typer.Typer(
+    help="Grafo di conoscenza delle fonti ufficiali: costruzione e interrogazione (JSON)."
+)
+app.add_typer(graph_app, name="graph")
+
+
+def _echo_json(value):
+    typer.echo(json.dumps(value, ensure_ascii=False, indent=1, default=str))
+
+
+@graph_app.command("build")
+def graph_build(
+    youtube: list[str] = typer.Option(None, help="Link o ID di video YouTube"),
+    document: list[str] = typer.Option(None, help="document_id"),
+    all_sources: bool = typer.Option(False, "--all", help="Tutte le fonti ufficiali"),
+    limit: int = typer.Option(0, help="Al massimo N documenti (0 = nessun limite)"),
+    force: bool = typer.Option(False, help="Rifà anche i documenti già estratti"),
+    dry_run: bool = typer.Option(
+        False, help="Stima caratteri e chiamate, senza chiamare il modello"
+    ),
+    areas: bool = typer.Option(True, help="Ricalcola le aree alla fine"),
+):
+    """Extract entities, relations and advice (with quotes) from the official sources."""
+    from knowledge_rag.ingestion.youtube import parse_video_id
+    from knowledge_rag.kgraph import (
+        compute_areas,
+        estimate,
+        extract_document,
+        graph_settings,
+        scope_documents,
+    )
+
+    if not (youtube or document or all_sources):
+        raise typer.BadParameter("Indica --youtube, --document oppure --all")
+    from knowledge_rag.kgraph import with_alias_file
+
+    cfg, factory = settings(), session_factory()
+    config = with_alias_file(load_config(cfg), cfg)
+    with factory() as session:
+        documents = scope_documents(
+            session,
+            graph_settings(config),
+            document_ids=[uuid.UUID(d) for d in document or []] or None,
+            youtube_ids=[parse_video_id(v) for v in youtube or []] or None,
+        )
+        if limit:
+            documents = documents[:limit]
+        if dry_run:
+            _echo_json(estimate(session, documents))
+            return
+        ids = [d.id for d in documents]
+    providers = Providers(cfg, factory)
+    if not providers.llm_enabled:
+        raise typer.BadParameter("Serve un LLM configurato (LLM_PROVIDER, LLM_MODEL)")
+    for document_id in ids:
+        try:
+            _echo_json(extract_document(factory, providers, config, document_id, force=force))
+        except BudgetExceeded as exc:
+            typer.echo(f"Tetto di spesa raggiunto: {exc}")
+            break
+        except Exception as exc:  # one document failing does not stop the others
+            typer.echo(f"{document_id}: errore {type(exc).__name__}: {exc}")
+    if areas:
+        typer.echo(f"Aree trovate: {compute_areas(factory, providers, config)}")
+
+
+def _scope(youtube, document, all_sources, limit):
+    from knowledge_rag.ingestion.youtube import parse_video_id
+    from knowledge_rag.kgraph import graph_settings, scope_documents, with_alias_file
+
+    if not (youtube or document or all_sources):
+        raise typer.BadParameter("Indica --youtube, --document oppure --all")
+    cfg, factory = settings(), session_factory()
+    config = with_alias_file(load_config(cfg), cfg)
+    with factory() as session:
+        documents = scope_documents(
+            session,
+            graph_settings(config),
+            document_ids=[uuid.UUID(d) for d in document or []] or None,
+            youtube_ids=[parse_video_id(v) for v in youtube or []] or None,
+        )
+    return cfg, factory, config, [d.id for d in (documents[:limit] if limit else documents)]
+
+
+@graph_app.command("pro-export")
+def graph_pro_export(
+    youtube: list[str] = typer.Option(None, help="Link o ID di video YouTube"),
+    document: list[str] = typer.Option(None, help="document_id"),
+    all_sources: bool = typer.Option(False, "--all", help="Tutte le fonti ufficiali"),
+    limit: int = typer.Option(0, help="Al massimo N documenti (0 = nessun limite)"),
+    force: bool = typer.Option(False, help="Anche i documenti già estratti"),
+):
+    """Write the extraction tasks to data/graph_pro/tasks, for scripts/graph_pro.py (plan Pro)."""
+    from knowledge_rag.kgraph import export_tasks
+
+    cfg, factory, config, ids = _scope(youtube, document, all_sources, limit)
+    _echo_json(export_tasks(factory, config, cfg.export_dir.parent / "graph_pro", ids, force))
+
+
+@graph_app.command("pro-import")
+def graph_pro_import(
+    nomi: bool = typer.Option(True, help="Battezza le aree con il modello API (pochi centesimi)"),
+):
+    """Store the answers of scripts/graph_pro.py (same quote check as the API), then the areas."""
+    from knowledge_rag.kgraph import compute_areas, import_results, with_alias_file
+
+    cfg, factory = settings(), session_factory()
+    config = with_alias_file(load_config(cfg), cfg)
+    _echo_json(
+        import_results(factory, config, cfg.export_dir.parent / "graph_pro", "claude-plan:sonnet")
+    )
+    providers = Providers(cfg, factory)
+    named = nomi and providers.llm_enabled
+    typer.echo(f"Aree trovate: {compute_areas(factory, providers, config, name=named)}")
+
+
+@graph_app.command("unisci")
+def graph_merge(nome: str, in_: str = typer.Argument(..., metavar="IN")):
+    """Merge node NOME into IN (e.g. "Cloud Code" "Claude Code"); remembered for rebuilds."""
+    from knowledge_rag.kgraph import merge_nodes, save_alias
+
+    cfg, factory = settings(), session_factory()
+    with factory.begin() as session:
+        result = merge_nodes(session, nome, in_)
+    if "errore" not in result:
+        save_alias(cfg, result["in"], result["unito"])
+    _echo_json(result)
+
+
+@graph_app.command("doppioni")
+def graph_duplicates():
+    """Pairs of nodes that may be the same thing, with the command to merge them."""
+    from knowledge_rag.kgraph import duplicates
+
+    with session_factory()() as session:
+        _echo_json(duplicates(session))
+
+
+@graph_app.command("aree")
+def graph_areas(ricalcola: bool = typer.Option(False, help="Ricalcola e rinomina le aree")):
+    """Areas of the graph (found on the links, named by the model)."""
+    from knowledge_rag.kgraph import areas, compute_areas
+
+    cfg, factory = settings(), session_factory()
+    if ricalcola:
+        compute_areas(factory, Providers(cfg, factory), load_config(cfg))
+    with factory() as session:
+        _echo_json(areas(session))
+
+
+@graph_app.command("cerca")
+def graph_search(domanda: str, limite: int = 12):
+    """What the graph knows about a problem: topics, advice and sources with the minute."""
+    from knowledge_rag.kgraph import related
+
+    _, factory, index = services()
+    with factory() as session:
+        try:
+            chunks = [uuid.UUID(c["chunk_id"]) for c in retrieve(session, index, domanda, limit=15)]
+        except Exception:  # no Qdrant or embeddings: words of the question only
+            chunks = []
+        _echo_json(related(session, domanda, chunks, limit=limite))
+
+
+@graph_app.command("nodo")
+def graph_node(nome: str):
+    """A node with relations, advice, sources (quote + minute) and newsletter signals."""
+    from knowledge_rag.kgraph import node_detail
+
+    cfg = settings()
+    with session_factory()() as session:
+        _echo_json(
+            node_detail(session, nome, load_config(cfg)) or {"errore": f"nodo non trovato: {nome}"}
+        )
+
+
+@graph_app.command("percorso")
+def graph_path(da: str, a: str, max_passaggi: int = 5):
+    """Shortest chain of relations between two nodes, with the evidence of each step."""
+    from knowledge_rag.kgraph import path
+
+    with session_factory()() as session:
+        _echo_json(path(session, da, a, max_hops=max_passaggi))
+
+
+@graph_app.command("area")
+def graph_area(nome: str):
+    """One area: main topics, advice and sources."""
+    from knowledge_rag.kgraph import area_detail
+
+    with session_factory()() as session:
+        _echo_json(area_detail(session, nome) or {"errore": f"area non trovata: {nome}"})
+
+
+@graph_app.command("consigli")
+def graph_advice(testo: str = typer.Option(None), area: str = typer.Option(None)):
+    """Practical advice extracted from the sources, with quote and minute."""
+    from knowledge_rag.kgraph import advice_list
+
+    with session_factory()() as session:
+        _echo_json(advice_list(session, testo, area))
+
+
+@graph_app.command("stato")
+def graph_stats():
+    from knowledge_rag.kgraph import stats
+
+    with session_factory()() as session:
+        _echo_json(stats(session))
+
+
 @app.command("worker")
 def run_worker(once: bool = False):
     """Run restartable jobs and transactional indexing outbox."""
     cfg, factory, index = services()
     worker(factory, cfg, index, once=once)
+
+
+@app.command("scheduler")
+def run_scheduler(once: bool = False):
+    """Enqueue the periodic work (channel sync); the worker runs it. `--once` for a cron job."""
+    from knowledge_rag.jobs import scheduler
+
+    cfg, factory, _ = services()
+    scheduler(factory, cfg, once=once)
+
+
+@app.command("mcp")
+def run_mcp(
+    stdio: bool = typer.Option(False, "--stdio", help="Parla su stdin/stdout invece che in HTTP"),
+    host: str = typer.Option("127.0.0.1", help="Indirizzo HTTP (nel container: 0.0.0.0)"),
+    port: int = typer.Option(8765),
+):
+    """MCP server (read-only): search, documents and the knowledge graph for Claude Code."""
+    from knowledge_rag.mcp_server import build_server
+
+    cfg, factory, index = services()
+    server = build_server(factory, cfg, index, load_config(cfg), host=host, port=port)
+    server.run("stdio" if stdio else "streamable-http")
 
 
 @app.command()

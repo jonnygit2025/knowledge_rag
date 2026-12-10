@@ -363,5 +363,82 @@ class Notification(Identity, Base):
     last_error: Mapped[str | None] = mapped_column(Text)
 
 
+# --- Knowledge graph (derived, rebuildable like the Qdrant index) --------------------------
+# Built by an LLM from the active versions of the official sources (followed channels,
+# official blogs, videos added by hand, library). Every node and edge stands only on its
+# evidence: a verbatim quote of a chunk, with the minute for videos. Only evidence from the
+# active version of an enabled document counts, so a withdrawn or re-transcribed document
+# drops out by itself. Newsletters are never extracted: they appear as signals.
+
+
+class KgExtraction(Identity, Base):
+    """One extraction run of one document version (re-run with a new extractor version)."""
+
+    __tablename__ = "kg_extractions"
+    __table_args__ = (UniqueConstraint("version_id", "extractor_version"),)
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), index=True)
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_versions.id"), index=True)
+    extractor_version: Mapped[str] = mapped_column(String(50))
+    model: Mapped[str] = mapped_column(String(100))
+    state: Mapped[str] = mapped_column(String(20), default="done")  # done|error
+    stats: Mapped[dict] = mapped_column(J, default=dict)  # kept/dropped counts, calls
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class KgCommunity(Identity, Base):
+    """An area found on the graph (Louvain), named by the LLM; recomputed as a whole."""
+
+    __tablename__ = "kg_communities"
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    title: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class KgNode(Identity, Base):
+    """An entity (tool, model, company, concept...) or a piece of advice (type "consiglio")."""
+
+    __tablename__ = "kg_nodes"
+    key: Mapped[str] = mapped_column(Text, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    node_type: Mapped[str] = mapped_column(String(40), index=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    aliases: Mapped[list] = mapped_column(J, default=list)
+    # Declared area (graph.areas in config.yaml), the most frequent in its evidence.
+    area: Mapped[str | None] = mapped_column(Text)
+    community_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("kg_communities.id", ondelete="SET NULL"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class KgEdge(Identity, Base):
+    __tablename__ = "kg_edges"
+    __table_args__ = (UniqueConstraint("source_id", "predicate", "target_id"),)
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("kg_nodes.id"), index=True)
+    predicate: Mapped[str] = mapped_column(String(50))
+    target_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("kg_nodes.id"), index=True)
+
+
+class KgEvidence(Identity, Base):
+    """Why a node or an edge exists: a verbatim quote of one chunk of one extraction."""
+
+    __tablename__ = "kg_evidence"
+    extraction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("kg_extractions.id", ondelete="CASCADE"), index=True
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), index=True)
+    chunk_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chunks.id"))
+    node_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("kg_nodes.id"), index=True)
+    edge_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("kg_edges.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # mention|relation|advice
+    quote: Mapped[str] = mapped_column(Text)
+    start_seconds: Mapped[float | None] = mapped_column(Float)
+    confidence: Mapped[str] = mapped_column(String(20), default="extracted")  # |inferred
+    area: Mapped[str | None] = mapped_column(Text)
+
+
 Index("ix_job_due", Job.state, Job.next_attempt_at)
 Index("ix_outbox_due", Outbox.state, Outbox.next_attempt_at)

@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -6,6 +7,26 @@ import yaml
 from sqlalchemy import select
 
 from knowledge_rag.models import Document, DocumentLink, Version
+
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def paragraphs(text, size=700):
+    """Captions come as one block of text: split it into paragraphs at sentence ends.
+
+    Text that already has line breaks (imports, articles, books) is left as it is."""
+    if "\n" in text.strip() or len(text) <= size:
+        return text
+    result, current = [], ""
+    for sentence in SENTENCE_END.split(text.strip()):
+        if current and len(current) + len(sentence) > size:
+            result.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}" if current else sentence
+    if current:
+        result.append(current)
+    return "\n\n".join(result)
 
 
 def markdown(session, document, version):
@@ -26,7 +47,7 @@ def markdown(session, document, version):
     return (
         f"---\n{header}---\n\n# {metadata['title']}\n\n"
         f"## Riferimenti\n{links or 'Nessuno'}\n\n"
-        f"## Testo normalizzato e corretto\n\n{version.corrected_text}\n"
+        f"## Testo normalizzato e corretto\n\n{paragraphs(version.corrected_text)}\n"
     )
 
 

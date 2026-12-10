@@ -2340,7 +2340,8 @@ def test_ritenta_turns_a_failed_trial_into_a_real_attempt(factory, cfg):
     with factory.begin() as session:
         retry_job(session, trial_id)
     with factory() as session:
-        assert session.get(Job, trial_id).payload == {"video_id": "q"}
+        # Not a trial any more; asked by the user (fetched again even over a text).
+        assert session.get(Job, trial_id).payload == {"video_id": "q", "manual": True}
 
 
 def test_whisper_job_runnable_only_recently_is_not_reported_as_stalled(factory, cfg):

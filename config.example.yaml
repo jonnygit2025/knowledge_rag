@@ -38,6 +38,8 @@ whisper:
   compute_type: int8     # adatto anche a schede vecchie (es. GTX 1060)
   max_minutes: 120       # video più lunghi vengono saltati
   batch: 30              # job Whisper in attesa al massimo: gli altri dopo (niente raffiche)
+  # Nomi da scrivere giusti (senza, Whisper sente "Cloud Code" per Claude Code). Vuoto: nessuno.
+  # vocabulary: "Claude, Claude Code, Anthropic, Obsidian, GitHub, Karpathy, LangChain"
 
 # --- Feed RSS/Atom.
 #   format: tldr        ogni voce è un numero della newsletter da dividere in notizie
@@ -127,6 +129,24 @@ digest:
 
 # Prezzi in USD per milione di token. claude-haiku-5-5, sonnet e opus 5.5 sono già inclusi.
 # Per un modello aziendale/locale: input 0 e output 0.
+# Grafo della conoscenza (knowledge-rag graph ..., pagina Grafo). Tutte le chiavi sono facoltative.
+graph:
+  # Aree dichiarate: ogni nodo prende la più frequente nelle sue citazioni.
+  areas:
+    - Agenti e coding con AI
+    - Memoria, second brain e knowledge base
+    - RAG, ricerca e grafi
+    - Modelli e rilasci
+    - Infrastruttura e inferenza
+    - Prodotti, business e adozione
+    - Ricerca e paper
+    - Altro
+  # Feed che sono solo segnalazioni (mai estratti); i feed di formato tldr lo sono sempre.
+  signal_feeds: ["TLDR AI", "AlphaSignal", "Medium — Artificial Intelligence"]
+  ignore: ["alphasignal", "tldr", "tldr ai", "medium", "newsletter"]
+  window_chars: 14000       # testo per chiamata al modello
+  resolution: 1.0           # aree trovate: più alto = più aree, più piccole
+
 pricing: {}
 
 # Solo sostituzioni esatte e approvate dall'utente. Nessuna riscrittura LLM automatica.

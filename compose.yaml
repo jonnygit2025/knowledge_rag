@@ -45,9 +45,32 @@ services:
     command: ["sh", "-c", "knowledge-rag migrate && if [ \"$$DEMO_MODE\" = \"true\" ]; then knowledge-rag demo; fi"]
     depends_on:
       postgres: {condition: service_healthy}
+  # Runs the queued jobs (transcripts, chunking, embeddings, analysis, indexing, exports).
   worker:
     <<: *app
     command: ["knowledge-rag", "worker"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+      qdrant: {condition: service_started}
+    restart: unless-stopped
+  # Periodic work only: queues the channel sync every SYNC_INTERVAL_MINUTES. Stateless: on a
+  # company server it can be replaced by a schedule that runs `knowledge-rag scheduler --once`.
+  scheduler:
+    <<: *app
+    command: ["knowledge-rag", "scheduler"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+    restart: unless-stopped
+  # Read-only MCP server for Claude Code (search, documents, knowledge graph).
+  # claude mcp add --transport http knowledge http://localhost:8765/mcp
+  mcp:
+    <<: *app
+    build:
+      context: .
+      args:
+        UV_EXTRAS: "--extra mcp"
+    command: ["knowledge-rag", "mcp", "--host", "0.0.0.0", "--port", "8765"]
+    ports: ["127.0.0.1:8765:8765"]
     depends_on:
       init: {condition: service_completed_successfully}
       qdrant: {condition: service_started}
@@ -74,6 +97,10 @@ services:
     restart: unless-stopped
   ui:
     <<: *app
+    build:
+      context: .
+      args:
+        UV_EXTRAS: "--extra ui"
     command: ["streamlit", "run", "src/knowledge_rag/ui.py", "--server.address=0.0.0.0", "--browser.gatherUsageStats=false"]
     ports: ["127.0.0.1:8501:8501"]
     depends_on:

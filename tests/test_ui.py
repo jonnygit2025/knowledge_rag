@@ -111,7 +111,7 @@ def test_radar_card_opens_the_full_text_in_the_archive(factory, cfg, monkeypatch
         assert not app.exception
         assert app.sidebar.radio[0].value == "Archivio"
         assert app.selectbox(key="archive_document").value == document_id
-        assert f"{title}: testo completo" in app.text[0].value
+        assert f"{title}: testo completo" in app.code[1].value  # [0]: the ids
     # A withdrawn document: explained first, then opened once withdrawn ones are shown.
     with factory.begin() as session:
         from knowledge_rag.models import Document

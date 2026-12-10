@@ -126,7 +126,13 @@ class WhisperTranscripts:
         with tempfile.TemporaryDirectory(prefix="whisper-") as directory:
             audio = download_audio(video_url, directory, spec["max_minutes"])
             # vad_filter skips music/silence, which otherwise produces invented text.
-            parts, info = model.transcribe(str(audio), vad_filter=True, beam_size=5)
+            parts, info = model.transcribe(
+                str(audio),
+                vad_filter=True,
+                beam_size=5,
+                # Names spelled right ("Claude Code", not "Cloud Code"); only as context.
+                initial_prompt=spec.get("vocabulary") or None,
+            )
             segments = [
                 {
                     "text": part.text.strip(),

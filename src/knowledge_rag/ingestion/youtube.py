@@ -1,5 +1,7 @@
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from youtube_transcript_api import (
@@ -9,6 +11,42 @@ from youtube_transcript_api import (
     VideoUnavailable,
     YouTubeTranscriptApi,
 )
+
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def parse_video_id(reference):
+    """The 11-character id from a video id or a YouTube URL (watch, youtu.be, shorts, live)."""
+    reference = reference.strip()
+    if VIDEO_ID.fullmatch(reference):
+        return reference
+    url = urlparse(reference if "://" in reference else "https://" + reference)
+    host = (url.hostname or "").removeprefix("www.").removeprefix("m.")
+    candidate = None
+    if host == "youtu.be":
+        candidate = url.path.strip("/").split("/")[0]
+    elif host in ("youtube.com", "music.youtube.com"):
+        parts = url.path.strip("/").split("/")
+        if parts[0] == "watch":
+            candidate = (parse_qs(url.query).get("v") or [None])[0]
+        elif len(parts) > 1 and parts[0] in ("shorts", "live", "embed", "v"):
+            candidate = parts[1]
+    if candidate and VIDEO_ID.fullmatch(candidate):
+        return candidate
+    raise ValueError(f"Non è un link a un video YouTube: {reference}")
+
+
+def _video_data(item):
+    snippet = item["snippet"]
+    return {
+        "youtube_video_id": item["id"],
+        "title": snippet["title"],
+        "description": snippet.get("description", ""),
+        "published_at": datetime.fromisoformat(snippet["publishedAt"].replace("Z", "+00:00")),
+        "url": f"https://www.youtube.com/watch?v={item['id']}",
+        "is_live": snippet.get("liveBroadcastContent") in ("live", "upcoming"),
+        "duration": item.get("contentDetails", {}).get("duration", ""),
+    }
 
 
 class TranscriptUnavailable(Exception):
@@ -94,6 +132,23 @@ class YouTubeMetadata:
             "playlist": item["contentDetails"]["relatedPlaylists"]["uploads"],
         }
 
+    def videos_by_id(self, ids):
+        """Single videos with their channel (id, name, uploads playlist); unknown ids skipped."""
+        for start in range(0, len(ids), 50):
+            items = self.get(
+                "videos", part="snippet,contentDetails", id=",".join(ids[start : start + 50])
+            ).get("items", [])
+            for item in items:
+                data = _video_data(item)
+                channel = item["snippet"]["channelId"]
+                data["channel"] = {
+                    "id": channel,
+                    "name": item["snippet"].get("channelTitle", channel),
+                    # The uploads playlist of a channel UCxxx is UUxxx.
+                    "playlist": "UU" + channel[2:] if channel.startswith("UC") else None,
+                }
+                yield data
+
     def videos(self, playlist_id, days=30, max_initial=10, initial=False):
         cutoff = datetime.now(UTC) - timedelta(days=days)
         token, count = None, 0
@@ -112,20 +167,11 @@ class YouTubeMetadata:
             items.sort(key=lambda item: order[item["id"]])
             older = False
             for item in items:
-                snippet = item["snippet"]
-                date = datetime.fromisoformat(snippet["publishedAt"].replace("Z", "+00:00"))
-                if date < cutoff:
+                data = _video_data(item)
+                if data["published_at"] < cutoff:
                     older = True
                     continue
-                yield {
-                    "youtube_video_id": item["id"],
-                    "title": snippet["title"],
-                    "description": snippet.get("description", ""),
-                    "published_at": date,
-                    "url": f"https://www.youtube.com/watch?v={item['id']}",
-                    "is_live": snippet.get("liveBroadcastContent") in ("live", "upcoming"),
-                    "duration": item.get("contentDetails", {}).get("duration", ""),
-                }
+                yield data
                 count += 1
                 if initial and max_initial and count >= max_initial:
                     return

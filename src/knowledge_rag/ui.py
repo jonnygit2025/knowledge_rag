@@ -1,5 +1,8 @@
 """Local Streamlit UI. Reruns never schedule automatic synchronization jobs."""
 
+import base64
+import json
+import re
 import uuid
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -9,12 +12,13 @@ import yaml
 from sqlalchemy import select
 
 from knowledge_rag import backlog
+from knowledge_rag import kgraph as kg
 from knowledge_rag.config import settings
 from knowledge_rag.db import session_factory
 from knowledge_rag.events import SECTIONS, source_line, week_title
-from knowledge_rag.export import markdown
-from knowledge_rag.graph import graph_rows
+from knowledge_rag.export import markdown, paragraphs
 from knowledge_rag.jobs import (
+    add_videos,
     enqueue,
     enqueue_sync,
     load_config,
@@ -149,7 +153,7 @@ def main():
         elif page == "Archivio":
             archive(session, cfg, factory)
         elif page == "Grafo":
-            graph_view(session)
+            graph_view(session, cfg, factory)
         elif page == "Chat":
             chat(session, cfg, factory)
         elif page == "Elaborazioni":
@@ -474,8 +478,33 @@ def news(session, cfg):
     )
 
 
+def add_videos_form(cfg, factory):
+    with st.expander("Aggiungi video YouTube (link singoli, anche Shorts)"):
+        links = st.text_area("Un link per riga", key="add_videos_links")
+        whisper = st.checkbox(
+            "Trascrivi anche con Whisper sul PC (più lento, testo più leggibile dei "
+            "sottotitoli automatici)",
+            key="add_videos_whisper",
+        )
+        if st.button("Aggiungi e trascrivi", disabled=not links.strip()):
+            references = [line.strip() for line in links.splitlines() if line.strip()]
+            try:
+                results = add_videos(factory, cfg, references, whisper=whisper)
+            except Exception as exc:  # e.g. YouTube API key missing or quota
+                st.error(f"Video non aggiunti: {type(exc).__name__}: {exc}")
+                return
+            for result in results:
+                line = f"{result['id']} · {result['title'] or ''} · {result['outcome']}"
+                (st.success if result.get("document_id") else st.warning)(line)
+            st.caption(
+                "La trascrizione arriva in pochi minuti (Whisper: circa 1/7 della durata). "
+                "Il video compare nell'elenco documenti qui sotto e si può interrogare in Chat."
+            )
+
+
 def archive(session, cfg, factory):
     st.subheader("Archivio")
+    add_videos_form(cfg, factory)
     uploaded = st.file_uploader(
         "Importa testo o sottotitoli", type=["txt", "md", "srt", "vtt", "json"]
     )
@@ -528,8 +557,9 @@ def archive(session, cfg, factory):
     st.caption(f"URL della versione: {version.metadata_json.get('source_url', doc.url)}")
     tabs = st.tabs(["Testo", "Originale", "Correzioni", "Metadati", "Riferimenti"])
     with tabs[0]:
-        # Plain text avoids interpreting source HTML/instructions as UI controls.
-        st.text(version.corrected_text)
+        # Plain text avoids interpreting source HTML/instructions as UI controls; wrapped,
+        # in paragraphs (captions are a single block of text).
+        st.code(paragraphs(version.corrected_text), language=None, wrap_lines=True)
         st.download_button(
             "Scarica Markdown",
             markdown(session, doc, version),
@@ -586,43 +616,256 @@ def archive(session, cfg, factory):
         )
 
 
-def graph_view(session):
-    st.subheader("Grafo documentale")
-    doc = selected_document(session)
-    if not doc or not doc.active_version_id:
-        return
-    rows = graph_rows(session, document_id=doc.id)
-    if not rows:
-        st.info("Nessuna relazione con evidenza per questo documento.")
-        return
-    import json
+def _md(text):
+    """Source text inside Markdown: no links, emphasis or headings from the source."""
+    return re.sub(r"([\\`*_\[\]#<>|])", r"\\\1", str(text or ""))
 
-    names = sorted({row[0] for row in rows} | {row[2] for row in rows})
-    ids = {name: f"n{i}" for i, name in enumerate(names)}
-    dot = "digraph G { rankdir=LR; node [shape=box];\n"
-    dot += "\n".join(f"{ids[name]} [label={json.dumps(name)}];" for name in names)
-    dot += "\n" + "\n".join(
-        f"{ids[row[0]]} -> {ids[row[2]]} [label={json.dumps(row[1])}];" for row in rows
-    )
-    st.graphviz_chart(dot + "\n}")
-    st.dataframe(
-        [
-            {
-                "Soggetto": r[0],
-                "Relazione": r[1],
-                "Oggetto": r[2],
-                "Evidenza": r[3],
-                "chunk_id": str(r[4]),
-                "document_id": str(r[5]),
-                "version_id": str(r[6]),
-            }
-            for r in rows
-        ],
-        hide_index=True,
-    )
+
+def _frame(html, height):
+    """HTML in an isolated iframe (data: URL, opaque origin): the map shows text written by
+    a model and a third-party page (Graphify), which must not reach the app."""
+    st.iframe("data:text/html;base64," + base64.b64encode(html.encode()).decode(), height=height)
+
+
+def vis_html(payload, height=620):
+    """Interactive map (vis-network): drag, zoom, hover for details."""
+    data = json.dumps({"nodes": payload["nodes"], "edges": payload["edges"]}, ensure_ascii=False)
+    data = data.replace("</", "<\\/")  # never close the script tag from the data
+    return f"""
+<div id="kg" style="height:{height}px;border:1px solid #ddd;border-radius:6px"></div>
+<script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"></script>
+<script>
+const data = {data};
+const container = document.getElementById("kg");
+if (typeof vis === "undefined") {{
+  container.innerText = "Mappa non disponibile: serve la connessione per caricare vis-network.";
+}} else {{
+  new vis.Network(container, {{
+    nodes: new vis.DataSet(data.nodes), edges: new vis.DataSet(data.edges)
+  }}, {{
+    nodes: {{font: {{size: 13}}, scaling: {{min: 8, max: 40}}, shapeProperties: {{borderRadius: 4}}}},
+    edges: {{arrows: {{to: {{enabled: true, scaleFactor: 0.4}}}}, font: {{size: 9, color: "#777"}},
+             color: {{color: "#bbb", highlight: "#555"}}, smooth: {{type: "continuous"}},
+             scaling: {{min: 1, max: 5}}}},
+    physics: {{solver: "forceAtlas2Based", stabilization: {{iterations: 250}}}},
+    interaction: {{hover: true, tooltipDelay: 120, navigationButtons: true}}
+  }});
+}}
+</script>"""
+
+
+def _sources(rows):
+    for row in rows:
+        at = f" · minuto {row['minuto']}" if row.get("minuto") else ""
+        line = f"[{_md(row['fonte'])}]({row['link']}){at}" if row.get("link") else _md(row["fonte"])
+        if row.get("citazione"):
+            line += f"  \n> {_md(row['citazione'])}"
+            if row.get("affidabilita") == "inferred":
+                line += " *(dedotto)*"
+        st.markdown(line)
+
+
+def _advice(items):
+    for item in items:
+        with st.container(border=True):
+            st.markdown(
+                f"**💡 {_md(item['consiglio'])}**"
+                + (f" · {_md(item['area'])}" if item.get("area") else "")
+            )
+            st.write(item["come"])
+            _sources(item["fonti"])
+
+
+def _node_panel(session, cfg, name):
+    detail = kg.node_detail(session, name, load_config(cfg))
+    if detail is None:
+        st.warning("Nodo non trovato.")
+        return
+    st.markdown(f"### {_md(detail['nome'])}")
     st.caption(
-        "Gli archi rappresentano menzioni o affermazioni attribuite alla fonte. Ogni arco conserva una prova testuale."
+        f"{detail['tipo']} · area: {detail['area'] or '—'} · area trovata: "
+        f"{detail['area_trovata'] or '—'} · {detail['collegamenti']} collegamenti"
     )
+    if detail["descrizione"]:
+        st.write(detail["descrizione"])
+    focus = kg.resolve(session, detail["nome"])
+    _frame(vis_html(kg.graph_payload(session, focus=focus.id, depth=1), 380), 400)
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Relazioni**")
+        for relation in detail["relazioni"]:
+            with st.expander(f"{relation['relazione']} → {relation['con']} ({relation['tipo']})"):
+                _sources(relation["evidenze"])
+        if not detail["relazioni"]:
+            st.caption("Nessuna relazione.")
+    with right:
+        st.markdown("**Dove se ne parla**")
+        _sources(detail["fonti"])
+    if detail["consigli"]:
+        st.markdown("**Consigli**")
+        _advice(detail["consigli"])
+    if detail["segnalazioni"]:
+        st.markdown("**Segnalazioni dalle newsletter** (non sono fonti del grafo)")
+        for item in detail["segnalazioni"]:
+            st.markdown(
+                f"- [{_md(item['titolo'])}]({item['link']}) · {_md(item['fonte'])} · {item['data'] or ''}"
+            )
+
+
+def graph_view(session, cfg, factory):
+    st.subheader("Grafo della conoscenza")
+    st.caption(
+        "Costruito dalle fonti ufficiali (canali seguiti, video aggiunti, blog ufficiali, "
+        "biblioteca). Ogni nodo e collegamento ha la sua citazione; le newsletter compaiono "
+        "solo come segnalazioni. Da terminale: `knowledge-rag graph --help`."
+    )
+    numbers = kg.stats(session)
+    tabs_names = ["Mappa", "Cerca", "Consigli", "Aree", "Percorso", "Confronto Graphify"]
+    if not numbers["nodi"]:
+        st.info(
+            "Il grafo è vuoto. Costruiscilo da terminale, per esempio: "
+            "`docker compose exec worker knowledge-rag graph build --youtube <link>` "
+            "oppure `--all` (prima `--dry-run` per la stima dei costi)."
+        )
+        _graphify_tab(cfg)
+        return
+    cols = st.columns(5)
+    for col, (label, key) in zip(
+        cols,
+        [
+            ("Fonti", "documenti_estratti"),
+            ("Nodi", "nodi"),
+            ("Collegamenti", "collegamenti"),
+            ("Consigli", "consigli"),
+            ("Aree trovate", "aree_trovate"),
+        ],
+        strict=True,
+    ):
+        col.metric(label, numbers[key])
+    tabs = st.tabs(tabs_names)
+    legend = kg.graph_payload(session, max_nodes=0)["legend"]
+    with tabs[0]:
+        chosen = st.multiselect("Aree", [title for title, _, _ in legend], placeholder="Tutte")
+        types = st.multiselect(
+            "Tipi", list(kg.NODE_TYPES), placeholder="Tutti", format_func=str.capitalize
+        )
+        c1, c2 = st.columns(2)
+        advice = c1.checkbox("Mostra i consigli", value=True)
+        limit = c2.slider("Nodi al massimo", 20, 600, 250, step=10)
+        payload = kg.graph_payload(session, chosen or None, types or None, advice, max_nodes=limit)
+        _frame(vis_html(payload), 640)
+        st.markdown(
+            " ".join(
+                f"<span style='color:{color}'>●</span> {_md(title)} ({size})"
+                for title, color, size in legend
+            )
+            + " · <span style='color:#bab0ac'>●</span> senza area · ▭ consiglio",
+            unsafe_allow_html=True,
+        )
+    with tabs[1]:
+        question = st.text_input(
+            "Problema, implementazione o argomento",
+            placeholder="es. come dare memoria a Claude Code nel mio progetto",
+        )
+        if question:
+            chunks = []
+            try:
+                index = VectorIndex(cfg, Providers(cfg, factory))
+                chunks = [
+                    uuid.UUID(c["chunk_id"]) for c in retrieve(session, index, question, limit=15)
+                ]
+            except Exception:
+                st.caption("Ricerca semantica non disponibile: uso le parole della domanda.")
+            result = kg.related(session, question, chunks)
+            if not result["argomenti"] and not result["consigli"]:
+                st.write("Nessun collegamento trovato nel grafo.")
+            if result["argomenti"]:
+                st.markdown("**Argomenti collegati**")
+                st.dataframe(
+                    [
+                        {
+                            "Nome": a["nome"],
+                            "Tipo": a["tipo"],
+                            "Area": a["area_trovata"] or a["area"],
+                            "Collegamenti": a["collegamenti"],
+                            "Descrizione": a["descrizione"],
+                        }
+                        for a in result["argomenti"]
+                    ],
+                    hide_index=True,
+                )
+            if result["consigli"]:
+                st.markdown("**Consigli**")
+                _advice(result["consigli"])
+            if result["fonti"]:
+                st.markdown("**Video e pagine da guardare**")
+                _sources(result["fonti"])
+        st.divider()
+        kinds = {name: kind for name, kind, _ in kg.node_names(session)}
+        picked = st.selectbox(
+            "Apri un nodo",
+            [None, *kinds],
+            format_func=lambda n: "— scegli —" if n is None else f"{n} ({kinds[n]})",
+        )
+        if picked:
+            _node_panel(session, cfg, picked)
+    with tabs[2]:
+        c1, c2 = st.columns(2)
+        text = c1.text_input("Filtra i consigli")
+        area = c2.selectbox(
+            "Area dichiarata",
+            [None, *kg.graph_settings(load_config(cfg))["areas"]],
+            format_func=lambda a: a or "Tutte",
+        )
+        items = kg.advice_list(session, text or None, area)
+        st.caption(f"{len(items)} consigli")
+        _advice(items)
+    with tabs[3]:
+        st.caption(
+            "Aree trovate sui collegamenti (Louvain) e battezzate dal modello. Ricalcolo: "
+            "`knowledge-rag graph aree --ricalcola`."
+        )
+        for area in kg.areas(session):
+            with st.expander(f"{area['area']} · {area['nodi']} nodi · {area['consigli']} consigli"):
+                st.write(area["descrizione"])
+                st.caption("Principali: " + ", ".join(area["principali"]))
+                detail = kg.area_detail(session, area["area"])
+                if detail and detail["fonti"]:
+                    _sources(detail["fonti"])
+    with tabs[4]:
+        names = kg.node_names(session)
+        c1, c2 = st.columns(2)
+        start = c1.selectbox("Da", names, format_func=lambda n: n[0], key="kg_from")
+        end = c2.selectbox(
+            "A", names, index=min(1, len(names) - 1), format_func=lambda n: n[0], key="kg_to"
+        )
+        if start and end and start != end:
+            result = kg.path(session, start[0], end[0])
+            if not result.get("percorso"):
+                st.write(result.get("nota") or "Nessun collegamento tra i due nodi.")
+            else:
+                for hop in result["percorso"]:
+                    st.markdown(f"**{_md(hop['da'])}** —{hop['relazione']}→ **{_md(hop['a'])}**")
+                    _sources(hop["evidenza"])
+    with tabs[5]:
+        _graphify_tab(cfg)
+
+
+def _graphify_tab(cfg):
+    folder = cfg.export_dir.parent / "graphify" / "8-video" / "corpus" / "graphify-out"
+    page = folder / "graph.html"
+    if not page.exists():
+        st.caption("Nessun esperimento Graphify in data/graphify.")
+        return
+    st.caption(
+        "Esperimento del 10/12/2026: Graphify (via Claude Code) sugli 8 video aggiunti a mano. "
+        "Serve a confrontare: niente citazioni né minuti, molti nodi isolati."
+    )
+    report = folder / "GRAPH_REPORT.md"
+    if report.exists():
+        with st.expander("Report di Graphify"):
+            st.text(report.read_text(encoding="utf-8"))
+    _frame(page.read_text(encoding="utf-8"), 720)
 
 
 def chat(session, cfg, factory):
