@@ -206,7 +206,34 @@ docker compose exec worker knowledge-rag sync
 
 Il worker aggiorna i canali al suo avvio e, per default, ogni 60 minuti mentre rimane in esecuzione. Disabilitare con `STARTUP_SYNC=false`. Il pulsante **Aggiorna fonti** e la CLI condividono una deduplicazione per intervallo: un job già completato nello stesso intervallo viene riutilizzato. Per un nuovo tentativo usare **Elaborazioni → Ritenta** oppure `knowledge-rag retry ID_JOB`.
 
-YouTube Premium non sblocca l’accesso API alle trascrizioni. L’adapter `youtube-transcript-api` è non ufficiale e può subire blocchi. Gli stati `no_transcript`, `disabled`, `blocked`, `unavailable` e `temporary_error` restano distinti. I primi quattro richiedono un intervento/retry esplicito; gli errori temporanei usano backoff. Nessun testo viene inventato.
+YouTube Premium non sblocca l’accesso API alle trascrizioni. L’adapter `youtube-transcript-api` è non ufficiale e può subire blocchi. Gli stati `no_transcript`, `disabled`, `blocked`, `unavailable` e `temporary_error` restano distinti. Gli errori temporanei usano backoff. Nessun testo viene inventato.
+
+### Video bloccati da YouTube e trascrizione locale con Whisper
+
+YouTube può bloccare per ore o giorni le richieste di sottotitoli dal proprio IP ("YouTube blocked this IP/request"). Il video entra comunque nel radar con titolo e descrizione, e poi:
+
+1. **Riprovi automatici** (`transcript_retry` in `config.yaml`): a ogni aggiornamento si riprovano pochi video bloccati (5, a 90 secondi l'uno dall'altro), con attesa crescente per video (6, 12, 24, 48 ore, massimo 6 tentativi) e una pausa di 3 ore per tutti dopo l'ultimo blocco. Quando la trascrizione arriva il video viene rianalizzato sul testo completo.
+2. **Whisper in locale** (opzionale, serve una scheda NVIDIA): dopo 2 tentativi falliti, o se il video non ha sottotitoli, il servizio `transcriber` scarica solo l'audio con yt-dlp, lo trascrive con faster-whisper (`large-v3-turbo`, int8) e lo cancella. La trascrizione è salvata con `track_type: whisper`. Il worker normale non esegue mai questi job. Al massimo `whisper.batch` job (30) aspettano insieme, per non scaricare tanti audio di fila; se YouTube blocca anche i download audio (controllo anti-bot, "try again later"), il transcriber si ferma per la stessa pausa dei sottotitoli (3 ore): gli altri job aspettano senza consumare tentativi, quello bloccato usa uno dei suoi (dopo l'ultimo riparte il giorno dopo, al massimo 3 volte). Un blocco dei soli sottotitoli invece non ferma Whisper. I job Whisper li esegue solo il servizio `transcriber`: se aspettano da più di un'ora senza partire, la pagina Elaborazioni lo segnala. Con `whisper.enabled: false` il transcriber non esegue più nulla (i job già in coda aspettano). Se gli ultimi 5 job Whisper sono tutti falliti (per esempio la scheda video non è vista dal container, o yt-dlp va aggiornato), parte un solo job di prova alla volta, che non consuma i tentativi del video, finché uno non riesce; anche questo è segnalato in Elaborazioni. Un video in diretta, senza file audio o con un errore di download viene ricontrollato una volta al giorno, per al massimo 14 giorni, senza consumare i suoi 3 giri; 5 errori di download di fila contano però come Whisper non funzionante (job di prova).
+
+Un video ritirato dall'Archivio non viene più chiesto né trascritto in automatico. **Elaborazioni → Ritenta** su un job di trascrizione chiede subito i sottotitoli, anche durante la pausa e anche per un video già trascritto: il nuovo testo sostituisce il vecchio solo se non è peggiore (sottotitoli automatici < Whisper < sottotitoli scritti dall'autore); un testo importato a mano non viene mai sostituito. `transcript_retry: false` e `whisper: true` valgono come `enabled: false` / `enabled: true`.
+
+Attivare Whisper:
+
+```powershell
+# .env
+COMPOSE_PROFILES=whisper
+# config.yaml
+whisper:
+  enabled: true
+```
+
+poi `docker compose up -d --build`. La prima volta il modello (circa 1,6 GB) viene scaricato in `data/whisper-models`. Docker Desktop deve vedere la GPU (`docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi`). Senza scheda NVIDIA: `device: cpu` in `config.yaml` e, nel `.env`, `COMPOSE_FILE=compose.yaml;compose.whisper-cpu.yaml` (su Linux/macOS `:` al posto di `;`), che toglie la richiesta della GPU al servizio; molto più lento. L'immagine del transcriber contiene anche `deno`: yt-dlp lo usa per leggere i formati audio di YouTube.
+
+```powershell
+docker compose exec worker knowledge-rag transcripts              # video per stato, prossimo riprovo, job Whisper
+docker compose exec worker knowledge-rag transcripts --retry-now  # accoda subito i riprovi dovuti
+docker compose logs -f transcriber                                # avanzamento di Whisper
+```
 
 Per sostituire un testo mancante, usare **Archivio → Importa** e inserire l’ID del video nel campo apposito, oppure:
 

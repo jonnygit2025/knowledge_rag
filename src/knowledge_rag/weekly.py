@@ -55,7 +55,7 @@ from knowledge_rag.models import (
 )
 from knowledge_rag.processing import fingerprint
 from knowledge_rag.providers import BudgetExceeded, RetryableProviderError
-from knowledge_rag.radar import aware, item_text
+from knowledge_rag.radar import aware, item_text, rejected_before
 from knowledge_rag.storage import save_document
 
 DEFAULTS = {
@@ -86,11 +86,16 @@ def _latest_enrichments(session, item_ids):
 
 
 def week_items(session, week):
-    """Enriched, non-library items dated inside the week, with their latest enrichment."""
+    """Analysed, non-library items dated inside the week, with their latest enrichment.
+
+    An item waiting to be analysed again ("new", e.g. its transcript arrived) or whose new
+    analysis failed ("error") keeps its previous analysis instead of leaving the digest;
+    not one put back in the queue after being filtered.
+    """
     start, end = week_bounds(week)
     items = session.scalars(
         select(Item).where(
-            Item.state == "enriched",
+            Item.state.in_(["enriched", "new", "error"]),
             Item.kind != "library",
             or_(
                 and_(Item.published_at >= start, Item.published_at < end),
@@ -103,7 +108,14 @@ def week_items(session, week):
         )
     ).all()
     latest = _latest_enrichments(session, [i.id for i in items]) if items else {}
-    rows = [(item, latest[item.id]) for item in items if item.id in latest]
+    rows = [
+        (item, latest[item.id])
+        for item in items
+        if item.id in latest
+        # Put back in the queue after a filter (waiting, or its new analysis failed): its
+        # analysis was already rejected.
+        and not rejected_before(item)
+    ]
     rows.sort(
         key=lambda r: (-r[1].relevance, -aware(r[0].published_at or r[0].first_seen_at).timestamp())
     )

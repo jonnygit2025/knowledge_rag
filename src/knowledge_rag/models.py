@@ -52,8 +52,14 @@ class Video(Identity, Base):
     description: Mapped[str] = mapped_column(Text, default="")
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    acquisition_status: Mapped[str] = mapped_column(String(40), default="pending")
+    acquisition_status: Mapped[str] = mapped_column(String(40), default="pending", index=True)
     last_error: Mapped[str | None] = mapped_column(Text)
+    # Retries after a YouTube block: captions again later, then local Whisper if enabled.
+    transcript_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Latest block of this video, kept when its status changes: the pause after a block.
+    last_blocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Document(Identity, Base):
@@ -198,7 +204,8 @@ class JobStep(Identity, Base):
     attempt: Mapped[int] = mapped_column(Integer)
     state: Mapped[str] = mapped_column(String(40))
     detail: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Indexed: the transcriber looks for a recent audio-download block every few seconds.
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
 
 class Outbox(Identity, Base):

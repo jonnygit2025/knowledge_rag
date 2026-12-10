@@ -15,6 +15,30 @@ include_live: false
 fetch_external: false
 max_external_links: 5
 
+# --- Sottotitoli bloccati da YouTube ("YouTube blocked this IP/request"): riprovi automatici.
+# A ogni aggiornamento vengono riprovati pochi video, con attesa crescente per video
+# (6, 12, 24, 48 ore) e una pausa per tutti dopo l'ultimo blocco.
+transcript_retry:
+  enabled: true
+  batch: 5               # video riprovati per giro
+  cooldown_hours: 3      # pausa dopo l'ultimo blocco
+  first_delay_hours: 6   # attesa per video, raddoppiata a ogni tentativo fallito...
+  max_delay_hours: 48    # ...fino a questo massimo
+  max_attempts: 6        # tentativi di sottotitoli per video, compreso il primo
+  spacing_seconds: 90    # distanza tra i riprovi dello stesso giro
+
+# --- Trascrizione locale con Whisper (servizio GPU `transcriber`, profilo compose "whisper").
+# Scarica solo l'audio, lo trascrive sulla scheda video e lo cancella.
+whisper:
+  enabled: false
+  after_attempts: 2      # un video bloccato passa a Whisper dopo 2 tentativi di sottotitoli
+  statuses: [blocked, no_transcript, disabled]
+  model: large-v3-turbo  # circa 1,6 GB, scaricato la prima volta in data/whisper-models
+  device: cuda           # cpu senza scheda NVIDIA (molto più lento): vedi compose.whisper-cpu.yaml
+  compute_type: int8     # adatto anche a schede vecchie (es. GTX 1060)
+  max_minutes: 120       # video più lunghi vengono saltati
+  batch: 30              # job Whisper in attesa al massimo: gli altri dopo (niente raffiche)
+
 # --- Feed RSS/Atom.
 #   format: tldr        ogni voce è un numero della newsletter da dividere in notizie
 #   max_items: 20       voci lette per feed a ogni controllo (default 100)

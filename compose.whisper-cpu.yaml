@@ -1,0 +1,6 @@
+# Whisper without an NVIDIA card: removes the GPU reservation of the transcriber service.
+# Use with COMPOSE_FILE=compose.yaml;compose.whisper-cpu.yaml in .env (";" on Windows,
+# ":" on Linux/macOS) and whisper.device: cpu in config.yaml. Much slower than the GPU.
+services:
+  transcriber:
+    deploy: !reset {}

@@ -10,6 +10,7 @@ x-app: &app
     IMPORT_DIR: /app/data/imports
     RADAR_DIR: /app/radar
     BACKLOG_FILE: /app/docs/backlog.yaml
+    HF_HOME: /app/data/whisper-models
   volumes:
     - ./config.yaml:/app/config.yaml
     - ./data:/app/data
@@ -50,6 +51,26 @@ services:
     depends_on:
       init: {condition: service_completed_successfully}
       qdrant: {condition: service_started}
+    restart: unless-stopped
+  # Optional: local Whisper transcription on the GPU for videos whose captions YouTube blocks.
+  # Enable with COMPOSE_PROFILES=whisper in .env and whisper.enabled: true in config.yaml.
+  transcriber:
+    <<: *app
+    build:
+      context: .
+      args:
+        UV_EXTRAS: "--extra whisper"
+    profiles: ["whisper"]
+    command: ["knowledge-rag", "transcriber"]
+    depends_on:
+      init: {condition: service_completed_successfully}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     restart: unless-stopped
   ui:
     <<: *app

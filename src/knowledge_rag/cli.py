@@ -1,26 +1,34 @@
 import uuid
+from datetime import UTC, timedelta
 from pathlib import Path
 
 import typer
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from knowledge_rag.config import settings
 from knowledge_rag.db import session_factory
-from knowledge_rag.events import parse_week, previous_week
+from knowledge_rag.events import ROME, parse_week, previous_week
 from knowledge_rag.export import export_all
 from knowledge_rag.ingestion.manual import read_manual
 from knowledge_rag.jobs import (
+    RETRY_STATUSES,
+    busy_transcript_videos,
     enqueue_sync,
     import_data,
     load_config,
     load_demo,
+    next_retry_at,
     reconcile,
     retry_job,
+    retry_settings,
+    retry_transcripts,
+    transcriber,
+    withdrawn_video,
     worker,
 )
-from knowledge_rag.models import Job, Outbox, now
+from knowledge_rag.models import Job, Outbox, Video, now
 from knowledge_rag.providers import Providers, month_spend
 from knowledge_rag.radar import enrich_pending, import_library, item_counts, radar_rows, reset_items
 from knowledge_rag.retrieval import retrieve
@@ -98,8 +106,11 @@ def withdraw(document_id: str):
 @app.command()
 def retry(job_id: str):
     """Explicitly retry a failed, blocked, or completed acquisition job."""
-    with session_factory().begin() as session:
-        retry_job(session, uuid.UUID(job_id))
+    try:
+        with session_factory().begin() as session:
+            retry_job(session, uuid.UUID(job_id))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @app.command("retry-index")
@@ -236,6 +247,72 @@ def export_radar_command():
     with session_factory()() as session:
         export_radar(session, cfg.radar_dir)
     typer.echo(f"Radar esportato in {cfg.radar_dir}")
+
+
+@app.command("transcriber")
+def run_transcriber(once: bool = False):
+    """Run only Whisper jobs (optional GPU service, see compose profile 'whisper')."""
+    transcriber(session_factory(), settings(), once=once)
+
+
+def _utc(value):
+    return value if value.tzinfo else value.replace(tzinfo=UTC)  # SQLite returns naive
+
+
+@app.command()
+def transcripts(retry_now: bool = typer.Option(False, help="Accoda subito i riprovi dovuti")):
+    """YouTube transcripts: videos per state, retries due and Whisper jobs."""
+    cfg, factory = settings(), session_factory()
+    if retry_now:
+        queued = retry_transcripts(factory, cfg, load_config(cfg))
+        typer.echo(f"Riprovi accodati: {queued['retry']} · Whisper in coda: {queued['whisper']}")
+        if queued["paused_until"]:
+            until = queued["paused_until"].astimezone(ROME).strftime("%d/%m %H:%M")
+            typer.echo(f"Pausa dopo un blocco di YouTube fino al {until}: riprovi rimandati.")
+    with factory() as session:
+        for state, count in session.execute(
+            select(Video.acquisition_status, func.count()).group_by(Video.acquisition_status)
+        ):
+            typer.echo(f"video {state}: {count}")
+        spec = retry_settings(load_config(cfg))
+        # As in retry_transcripts: not a withdrawn video, nor one whose job is already open.
+        waiting = [
+            Video.acquisition_status.in_(RETRY_STATUSES),
+            ~withdrawn_video(),
+            Video.id.not_in(busy_transcript_videos(session)),
+            # Only a first request with retries off; never past the limit with them on.
+            Video.transcript_attempts == 0
+            if not spec["enabled"]
+            else Video.transcript_attempts < spec["max_attempts"],
+        ]
+        times = [
+            _utc(due)
+            for due in session.scalars(select(func.min(Video.next_retry_at)).where(*waiting))
+            if due is not None
+        ]
+        if spec["enabled"]:
+            # Left without a retry time while retries were off: retry_transcripts plans it
+            # at its next round, as below.
+            for attempts, last in session.execute(
+                select(Video.transcript_attempts, Video.last_attempt_at).where(
+                    *waiting, Video.next_retry_at.is_(None)
+                )
+            ):
+                base = _utc(last) if attempts and last is not None else now()
+                times.append(next_retry_at(attempts, spec, base) if attempts else now())
+        due = min(times, default=None)
+        latest_block = session.scalar(select(func.max(Video.last_blocked_at)))
+        if due is not None:
+            due = _utc(due)
+            if latest_block is not None:
+                # Nothing is asked during the pause after the latest block.
+                due = max(due, _utc(latest_block) + timedelta(hours=spec["cooldown_hours"]))
+            due = due.astimezone(ROME).strftime("%d/%m %H:%M") + " (al primo giro di sync)"
+        typer.echo(f"prossimo riprovo: {due or 'nessuno'}")
+        for state, count in session.execute(
+            select(Job.state, func.count()).where(Job.kind == "whisper").group_by(Job.state)
+        ):
+            typer.echo(f"job Whisper {state}: {count}")
 
 
 @app.command()

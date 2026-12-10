@@ -352,6 +352,23 @@ def item_text(session, item):
     return version.corrected_text, version.id
 
 
+def _still_same(session, item_id, text, version_id):
+    """The item, locked, if it still waits with the text just analysed; else None.
+
+    The transcriber (another service) may put the item back in the queue with a new text
+    while the model reads the old one: that newer state must not be overwritten."""
+    item = session.get(Item, item_id, with_for_update=True, populate_existing=True)
+    if item is None or item.state != "new":
+        return None
+    if item.text:  # its own text (description, story): compared as such
+        return item if (item.text, None) == (text, version_id) else None
+    # The document's text: the same version, without loading it again.
+    active = session.scalar(
+        select(Document.active_version_id).where(Document.id == item.document_id)
+    )
+    return item if active == version_id else None
+
+
 def enrich_pending(factory, cfg, providers, config, limit=None):
     """Enrich new items, most recent first. Stops cleanly when the budget is reached."""
     if not providers.llm_enabled:
@@ -389,8 +406,30 @@ def enrich_pending(factory, cfg, providers, config, limit=None):
         keep, reason = prefilter(data, interests, min_chars)
         if not keep:
             with factory.begin() as session:
-                item = session.get(Item, item_id)
-                item.state, item.last_error = "filtered", reason
+                item = _still_same(session, item_id, text, version_id)
+                if item is None:
+                    continue  # its text changed meanwhile: analysed again next round
+                latest = session.scalar(
+                    select(Enrichment)
+                    .where(Enrichment.item_id == item_id)
+                    .order_by(Enrichment.created_at.desc())
+                    .limit(1)
+                )
+                # The analysis shown (the latest) was made on another text, and the new
+                # one is only too short to analyse: kept. An excluded keyword (or none of
+                # interest) filters the item whatever was analysed before.
+                analysed = (
+                    latest is not None
+                    and latest.version_id != version_id
+                    and reason.startswith("testo troppo breve")
+                    and not rejected_before(item)  # that analysis was already filtered out
+                )
+                # Analysed again because its text changed (transcript arrived) but filtered
+                # now: keep the previous analysis, so that the Radar and the weekly digest
+                # agree on the item. The same text filtered (e.g. new interests): filtered.
+                item.state = "enriched" if analysed else "filtered"
+                item.last_error = None if analysed else reason
+                _analysed_again(item)
             continue
         try:
             output = providers.complete(
@@ -409,14 +448,18 @@ def enrich_pending(factory, cfg, providers, config, limit=None):
             break
         except Exception as exc:
             with factory.begin() as session:
-                item = session.get(Item, item_id)
+                item = _still_same(session, item_id, text, version_id)
+                if item is None:
+                    continue  # the failure was on a text no longer current
                 item.attempts += 1
                 item.last_error = f"{type(exc).__name__}: {str(exc)[:500]}"
                 if isinstance(exc, EnrichmentError) or item.attempts >= MAX_ITEM_ATTEMPTS:
                     item.state = "error"
             continue
         with factory.begin() as session:
-            item = session.get(Item, item_id)
+            item = _still_same(session, item_id, text, version_id)
+            if item is None:
+                continue  # a new text arrived during the analysis: analysed again next round
             exists = session.scalar(
                 select(Enrichment).where(
                     Enrichment.item_id == item_id,
@@ -434,16 +477,48 @@ def enrich_pending(factory, cfg, providers, config, limit=None):
                         **value,
                     )
                 )
+            else:
+                # Analysed again (e.g. the transcript arrived after a description-only
+                # analysis): the new reading replaces the old one.
+                exists.version_id = version_id
+                exists.created_at = now()
+                for field, field_value in value.items():
+                    setattr(exists, field, field_value)
             item.state, item.last_error = "enriched", None
+            _analysed_again(item)
         enriched += 1
     return {"enriched": enriched, "stopped": stopped}
+
+
+FILTERED_BEFORE = "filtered_before"
+
+
+def rejected_before(item):
+    """Put back in the queue after a filter, not analysed since: its latest analysis is one
+    already rejected, shown neither in the Radar nor in the weekly digest."""
+    return bool((item.metadata_json or {}).get(FILTERED_BEFORE))
+
+
+def _analysed_again(item):
+    """The item has a fresh decision: the mark of a past filter no longer applies."""
+    if FILTERED_BEFORE in (item.metadata_json or {}):
+        item.metadata_json = {k: v for k, v in item.metadata_json.items() if k != FILTERED_BEFORE}
+
+
+def requeue_item(item):
+    """Put an item back in the analysis queue (new text, new interests)."""
+    if item.state == "filtered":
+        # Until analysed again its latest analysis is one already rejected: the weekly
+        # digest must not bring it back meanwhile.
+        item.metadata_json = {**(item.metadata_json or {}), FILTERED_BEFORE: True}
+    item.state, item.attempts, item.last_error = "new", 0, None
 
 
 def reset_items(session, states=("error", "filtered")):
     """Explicitly put errored/filtered items back in the queue (e.g. after changing interests)."""
     count = 0
     for item in session.scalars(select(Item).where(Item.state.in_(list(states)))):
-        item.state, item.attempts, item.last_error = "new", 0, None
+        requeue_item(item)
         count += 1
     return count
 
@@ -465,8 +540,26 @@ def radar_rows(session, days=7, min_relevance=0.0, kinds=None, include_unenriche
     if kinds:
         query = query.where(Item.kind.in_(kinds))
     if not include_unenriched:
-        query = query.where(Enrichment.id.is_not(None), Enrichment.relevance >= min_relevance)
-    rows = session.execute(query).all()
+        # A filtered item may keep an older analysis (e.g. same text, new interests): out,
+        # as in the weekly digest.
+        query = query.where(Enrichment.id.is_not(None), Item.state != "filtered")
+    latest = {}
+    for item, enrichment in session.execute(query).all():
+        # Several analyses per item (another model or prompt version): keep the latest only.
+        kept = latest.get(item.id)
+        if kept is None or (
+            enrichment is not None
+            and (kept[1] is None or aware(enrichment.created_at) > aware(kept[1].created_at))
+        ):
+            latest[item.id] = (item, enrichment)
+    # Relevance is filtered on the latest analysis, not on an older one.
+    rows = [
+        row
+        for row in latest.values()
+        if row[1] is None or row[1].relevance >= min_relevance or include_unenriched
+    ]
+    if not include_unenriched:
+        rows = [row for row in rows if not rejected_before(row[0])]
     rows.sort(
         key=lambda r: (
             -(r[1].relevance if r[1] else -1),

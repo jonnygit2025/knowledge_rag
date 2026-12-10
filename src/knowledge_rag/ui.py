@@ -14,7 +14,16 @@ from knowledge_rag.db import session_factory
 from knowledge_rag.events import SECTIONS, source_line, week_title
 from knowledge_rag.export import markdown
 from knowledge_rag.graph import graph_rows
-from knowledge_rag.jobs import enqueue, enqueue_sync, load_config, retry_job
+from knowledge_rag.jobs import (
+    enqueue,
+    enqueue_sync,
+    load_config,
+    retry_job,
+    whisper_failing,
+    whisper_paused_until,
+    whisper_settings,
+    whisper_stalled,
+)
 from knowledge_rag.models import (
     Channel,
     Correction,
@@ -52,17 +61,48 @@ def utc_day(value):
     return datetime.combine(value, time.min, ROME).astimezone(UTC)
 
 
-def selected_document(session, include_withdrawn=False):
+ARCHIVE_DOCUMENT = "archive_document"  # selected document id (string), shared with the Radar
+
+
+def selected_document(session, include_withdrawn=False, key=None):
+    """Document chosen in a selectbox; with `key` the choice can be set from another page."""
     query = select(Document).order_by(Document.first_seen_at.desc())
     if not include_withdrawn:
         query = query.where(Document.enabled.is_(True))
-    documents = session.scalars(query).all()
+    documents = {str(d.id): d for d in session.scalars(query)}
     if not documents:
         st.info("Archivio vuoto. Carica la demo oppure importa un documento.")
         return None
-    return st.selectbox(
-        "Documento", documents, format_func=lambda d: f"{d.title} · {str(d.id)[:8]}"
+    if key:
+        request = st.session_state.get(key + ":request")  # set by open_in_archive
+        if request in documents:
+            st.session_state[key] = st.session_state.pop(key + ":request")
+        elif request and (include_withdrawn or session.get(Document, uuid.UUID(request)) is None):
+            st.session_state.pop(key + ":request")
+            st.warning("Il documento richiesto non esiste più.")
+        elif request:
+            # Kept until the withdrawn documents are shown, then selected.
+            st.info(
+                "Il documento richiesto è stato ritirato: spunta "
+                "“Mostra anche documenti ritirati” per vederlo."
+            )
+        if st.session_state.get(key) not in (None, *documents):
+            st.session_state.pop(key)  # e.g. a withdrawn document, now hidden again
+    chosen = st.selectbox(
+        "Documento",
+        list(documents),
+        format_func=lambda i: f"{documents[i].title} · {i[:8]}",
+        key=key,
+        # Choosing another document drops a pending request for a withdrawn one.
+        on_change=(lambda: st.session_state.pop(key + ":request", None)) if key else None,
     )
+    return documents[chosen]
+
+
+def open_in_archive(document_id):
+    """Button callback: runs before the next rerun, so it may set the widgets' state."""
+    st.session_state["page"] = "Archivio"
+    st.session_state[ARCHIVE_DOCUMENT + ":request"] = str(document_id)
 
 
 def main():
@@ -83,6 +123,7 @@ def main():
             "Problematiche e miglioramenti",
             "Configurazione",
         ],
+        key="page",
     )
     st.sidebar.caption("PostgreSQL: dati canonici · Qdrant: indice ricostruibile")
     if cfg.embedding_provider == "demo":
@@ -95,6 +136,9 @@ def main():
             st.sidebar.success(f"Aggiornamento: {job.state}")
     if st.sidebar.button("Ricarica vista"):
         st.rerun()
+    if page != "Archivio":
+        # A request to open a withdrawn document lasts only while its notice is on screen.
+        st.session_state.pop(ARCHIVE_DOCUMENT + ":request", None)
     with factory() as session:
         if page == "Radar":
             radar_view(session, cfg)
@@ -109,7 +153,7 @@ def main():
         elif page == "Chat":
             chat(session, cfg, factory)
         elif page == "Elaborazioni":
-            jobs_view(session, factory)
+            jobs_view(session, factory, cfg)
         elif page == "Problematiche e miglioramenti":
             backlog_view(cfg)
         else:
@@ -129,6 +173,71 @@ NOVELTY_LABELS = {
     "opinion": "💬 Opinione",
     "other": "• Altro",
 }
+
+
+TRACK_LABELS = {
+    "whisper": "trascrizione fatta sul tuo PC con Whisper",
+    "auto": "sottotitoli automatici di YouTube",
+    "manual": "sottotitoli di YouTube",
+}
+
+
+def text_documents(session, document_ids):
+    """For each document: (active version id or None, track type, video acquisition status).
+
+    Two queries.
+
+    Only small columns are read: a version's text can be a whole book.
+    """
+    if not document_ids:
+        return {}
+    rows = session.execute(
+        select(Document.id, Document.active_version_id, Video.acquisition_status)
+        .outerjoin(Video, Video.id == Document.video_id)
+        .where(Document.id.in_(document_ids))
+    ).all()
+    version_ids = [row.active_version_id for row in rows if row.active_version_id]
+    metadata = (
+        dict(
+            session.execute(
+                select(Version.id, Version.metadata_json).where(Version.id.in_(version_ids))
+            ).all()
+        )
+        if version_ids
+        else {}
+    )
+    return {
+        row.id: (
+            row.active_version_id,
+            (metadata.get(row.active_version_id) or {}).get("track_type"),
+            row.acquisition_status,
+        )
+        for row in rows
+    }
+
+
+def text_origin(item, enrichment, document):
+    """Where a video's text comes from and whether the summary used it; None otherwise."""
+    if item.kind != "video" or document is None:
+        return None
+    active, track, status = document
+    if active is None:
+        return f"Testo: trascrizione non ancora disponibile (stato: {status or 'sconosciuto'})."
+    origin = "Testo: " + TRACK_LABELS.get(track, "importato a mano") + "."
+    if enrichment.version_id != active:
+        # No text yet when analysed, or a text replaced since (e.g. Ritenta).
+        origin += (
+            " Riassunto fatto solo su titolo e descrizione"
+            if enrichment.version_id is None
+            else " Riassunto fatto su un testo precedente"
+        )
+        if item.state == "new":
+            origin += ": in attesa di nuova analisi."
+        elif item.state == "error":
+            origin += ": nuova analisi non riuscita."
+        else:
+            origin += "."
+    return origin
 
 
 def radar_view(session, cfg):
@@ -166,6 +275,7 @@ def radar_view(session, cfg):
         rows = [r for r in rows if r[1].novelty in ("announcement", "update")]
     if not rows:
         st.write("Nessun elemento analizzato nel periodo selezionato.")
+    documents = text_documents(session, {item.document_id for item, _ in rows})
     for item, enrichment in rows:
         with st.container(border=True):
             st.markdown(f"**{item.title}**")
@@ -188,6 +298,23 @@ def radar_view(session, cfg):
                 )
             if enrichment.relevance_reason:
                 st.caption(f"Perché: {enrichment.relevance_reason}")
+            origin = text_origin(item, enrichment, documents.get(item.document_id))
+            if origin:
+                st.caption(origin)
+            has_text = documents.get(item.document_id, (True,))[0]
+            if not has_text:
+                label = "Dettagli nell'Archivio"
+            elif item.kind == "video":
+                label = "Leggi la trascrizione"
+            else:
+                label = "Leggi il testo completo"
+            st.button(
+                "📄 " + label,
+                key=f"open-{item.id}",
+                on_click=open_in_archive,
+                args=(item.document_id,),
+                help="Apre il documento nella pagina Archivio",
+            )
             if item.url:
                 st.markdown(f"[Apri la fonte]({item.url})")
     st.caption(
@@ -375,7 +502,9 @@ def archive(session, cfg, factory):
                 )
             st.success("Importazione accodata. Il worker acquisirà il documento.")
     doc = selected_document(
-        session, include_withdrawn=st.checkbox("Mostra anche documenti ritirati")
+        session,
+        include_withdrawn=st.checkbox("Mostra anche documenti ritirati"),
+        key=ARCHIVE_DOCUMENT,
     )
     if not doc:
         return
@@ -544,8 +673,36 @@ def chat(session, cfg, factory):
         )
 
 
-def jobs_view(session, factory):
+def _whisper_enabled(cfg):
+    try:
+        return whisper_settings(load_config(cfg))["enabled"]
+    except Exception:
+        return False  # unreadable config.yaml: no Whisper notice, the page still works
+
+
+def jobs_view(session, factory, cfg):
     st.subheader("Elaborazioni")
+    enabled = _whisper_enabled(cfg)
+    paused_until = enabled and whisper_paused_until(factory, cfg)
+    if paused_until:
+        st.info(
+            "Whisper in pausa fino al "
+            f"{local(paused_until)}: YouTube ha bloccato i download audio. "
+            "I job Whisper (anche quelli ritentati) ripartono dopo la pausa."
+        )
+    elif enabled and whisper_failing(session):
+        st.warning(
+            "Gli ultimi job Whisper sono tutti falliti: Whisper non sembra funzionare (scheda "
+            "video non vista dal container, yt-dlp da aggiornare...). Vedi "
+            "`docker compose logs transcriber`. Intanto parte un solo job di prova alla volta, "
+            "che non consuma i tentativi dei video."
+        )
+    elif enabled and whisper_stalled(factory, cfg):
+        st.warning(
+            "Ci sono job Whisper in attesa da più di un'ora e nessuno è partito: il servizio "
+            "transcriber non sembra attivo (COMPOSE_PROFILES=whisper nel file .env, poi "
+            "docker compose up -d)."
+        )
     for model, label in ((Job, "Job di acquisizione"), (Outbox, "Outbox di indicizzazione")):
         st.write(label)
         items = session.scalars(select(model)).all()
@@ -570,13 +727,17 @@ def jobs_view(session, factory):
                 key=label,
             )
             if st.button("Ritenta", key="retry" + label):
-                with factory.begin() as write:
-                    if model is Job:
-                        retry_job(write, value.id)
-                    else:
-                        item = write.get(Outbox, value.id, with_for_update=True)
-                        item.state, item.attempts, item.next_attempt_at = "pending", 0, now()
-                st.rerun()
+                try:
+                    with factory.begin() as write:
+                        if model is Job:
+                            retry_job(write, value.id)
+                        else:
+                            item = write.get(Outbox, value.id, with_for_update=True)
+                            item.state, item.attempts, item.next_attempt_at = "pending", 0, now()
+                except ValueError as exc:
+                    st.error(str(exc))  # e.g. still running, or another job for the video
+                else:
+                    st.rerun()
 
 
 def configuration(session, cfg):

@@ -22,6 +22,16 @@ dev = ["pytest>=8,<9", "ruff>=0.9,<1"]
 [project.scripts]
 knowledge-rag = "knowledge_rag.cli:app"
 
+[project.optional-dependencies]
+whisper = [
+    "av>=15.1,<16",
+    "deno>=2.5",
+    "faster-whisper>=1.2,<2",
+    "nvidia-cublas-cu12>=12,<13 ; sys_platform == 'linux'",
+    "nvidia-cudnn-cu12>=9,<10 ; sys_platform == 'linux'",
+    "yt-dlp[default]>=2025.1",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["integration: requires PostgreSQL (TEST_DATABASE_URL)"]
