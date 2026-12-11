@@ -195,11 +195,11 @@ voci:
 - id: B-010
   titolo: Server MCP per interrogare il radar da Claude Code (fase F3)
   tipo: miglioramento
-  stato: aperto
+  stato: chiuso
   priorita: bassa
   difficolta: media
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-11
+  data_chiusura: 2026-12-11
   descrizione: |-
     Claude Code legge già i file in `radar/`, quindi questo serve solo per la ricerca semantica
     ("cosa è uscito su agenti di coding nelle ultime 4 settimane?").
@@ -210,10 +210,12 @@ voci:
        get_document, get_entity. Ogni risposta con document_id, version_id, URL, timestamp.
     3. Istruzioni di configurazione per Claude Code e Claude Desktop su Windows nel README.
   note: |-
-    11/12: fatto in gran parte con B-028: servizio `mcp` (HTTP su localhost e stdio) con
-    search, get_document, get_weekly_digest e gli strumenti del grafo (graph_related, graph_node,
-    graph_advice, graph_path, graph_areas, graph_area, graph_stats). Mancano list_new_events,
-    get_event, get_entity e le istruzioni per Claude Desktop.
+    11/12: servizio `mcp` (HTTP su 127.0.0.1:8765 e stdio, sola lettura) con search,
+    get_document, get_weekly_digest e gli strumenti del grafo (graph_related, graph_node,
+    graph_advice, graph_path, graph_areas, graph_area, graph_stats). Provato con chiamate HTTP.
+    Non fatti, per scelta: list_new_events, get_event e get_entity (gli eventi sono già nei file
+    di radar/ che Claude Code legge, le entità sono nel grafo con graph_node) e le istruzioni per
+    Claude Desktop. Il collegamento a Claude Code è in B-031.
 - id: B-011
   titolo: Leggere le newsletter senza RSS dalla casella Gmail del radar (fase F4)
   tipo: miglioramento
@@ -266,7 +268,13 @@ voci:
     2. Server condiviso (VM aziendale) con lo stesso Compose; verificare PRIMA che YouTube non
        blocchi le trascrizioni dall'IP del server.
     3. Profili di interessi per persona (tabella `interests`), MCP via HTTP.
-  note: ''
+  note: |-
+    11/12: deciso che per ora il progetto resta personale; da riprendere quando servirà. Già
+    pronto: LLM_PROVIDER=openai-compatible (modello aziendale locale), un servizio per compito
+    con le sole dipendenze che usa (B-028), MCP via HTTP (B-010), estrazione del grafo con
+    qualsiasi modello (graph build). Da fare: profili in config.yaml (più modelli per profilo,
+    es. personale e azienda), .gitlab-ci.yml equivalente a .github/workflows/ci.yaml, immagini su
+    un registry, segreti nelle variabili CI, verifica del blocco YouTube dal server.
 - id: B-014
   titolo: Alcune fonti primarie non si scaricano (es. z.ai/blog/glm-5.4)
   tipo: problema
@@ -552,16 +560,17 @@ voci:
 - id: B-027
   titolo: Grafo della conoscenza delle fonti ufficiali, con consigli, citazioni e aree
   tipo: miglioramento
-  stato: in corso
+  stato: chiuso
   priorita: alta
   difficolta: alta
   data_inizio: 2026-12-10
+  data_chiusura: 2026-12-11
   descrizione: |-
     Sostituisce la vecchia pagina Grafo (4 nomi da catalogo) con un grafo vero, interrogabile
     dall'agente da terminale e dall'app. Studio in docs/STUDIO_GRAFO.md (strada C).
 
     1. Tabelle derivate kg_* (migrazione 0008): estrazioni, nodi, collegamenti, evidenze, aree.
-    2. Estrazione con Haiku: entità, relazioni con predicati fissi, nodi "consiglio" (come fare);
+    2. Estrazione con il modello: entità, relazioni con predicati fissi, nodi "consiglio" (come fare);
        ogni evidenza è una citazione verificata sul testo, con minuto e link per i video.
     3. Fonti: canali seguiti, video aggiunti, blog e feed ufficiali, pagine, biblioteca.
        Newsletter e aggregatori solo come segnalazioni sul nodo.
@@ -577,11 +586,12 @@ voci:
        `graph pro-export`, `python scripts/graph_pro.py` sul PC, `graph pro-import`.
        La chiave API (Haiku) resta per i documenti nuovi e per battezzare le aree.
   note: |-
-    10/12: costruito sugli 8 video aggiunti a mano: 193 nodi, 325 collegamenti, 74 consigli,
-    13 aree, circa 0,04 EUR. Da fare: estensione a tutte le fonti (stima: 596 documenti,
-    ~16,6 milioni di caratteri, ~1.600 chiamate, ~3 EUR con Haiku; con il piano Pro a tranche,
-    oltre metà è biblioteca); estrazione automatica dei nuovi documenti nel worker; server MCP
-    (B-010).
+    10/12: costruito sugli 8 video aggiunti a mano con Haiku: 193 nodi, 325 collegamenti,
+    74 consigli, 13 aree, circa 0,04 EUR.
+    11/12: rifatto con Sonnet del piano Pro dopo la pulizia dei nomi: 343 nodi, 625 collegamenti,
+    161 consigli, 17 aree, nessun costo API. Commit f06c065.
+    Il resto del lavoro è in B-029 (tutte le fonti), B-030 (documenti nuovi in automatico) e
+    B-031 (collegare il server MCP).
 - id: B-028
   titolo: Servizi separati per immagine (ui, worker, scheduler, mcp, transcriber)
   tipo: miglioramento
@@ -602,3 +612,61 @@ voci:
   note: |-
     Dimensioni delle immagini: worker, scheduler e init 915 MB, mcp 981 MB, ui 1,81 GB
     (Streamlit pesa circa 900 MB).
+- id: B-029
+  titolo: Estendere il grafo a tutte le fonti ufficiali
+  tipo: step
+  stato: aperto
+  priorita: alta
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Oggi il grafo contiene solo gli 8 video aggiunti a mano. Le fonti da leggere: 596 documenti
+    (video dei canali, blog e feed ufficiali, pagine, biblioteca), circa 16,6 milioni di caratteri
+    e 1.600 chiamate. Con Haiku sono circa 3 EUR; con il piano Pro il lavoro va a tranche.
+
+    Cosa fare:
+    1. A blocchi di 50 documenti: `graph pro-export --all --limit 50`, `python scripts/graph_pro.py`,
+       `graph pro-import`. Prima i video dei canali, poi blog e pagine, per ultima la biblioteca
+       (più di metà del testo). Se arriva il limite del piano si riprende da dove si era fermato.
+    2. Dopo ogni blocco `graph doppioni` e `graph unisci`; nuovi errori di trascrizione in
+       `graph.aliases` (config.yaml).
+    3. Controllare le aree: alcune sono troppo piccole (es. "Deepgram · ElevenLabs", 2 nodi) e
+       molte parlano dello stesso tema; ritoccare `graph.areas` e `graph.resolution`.
+    4. Circa un'entità su quattro viene scartata perché il nome non compare nel testo: capire se
+       è il modello che lo traduce o lo corregge e, se serve, cambiare il prompt.
+  note: ''
+- id: B-030
+  titolo: Estrazione del grafo automatica per i documenti nuovi
+  tipo: miglioramento
+  stato: aperto
+  priorita: media
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Oggi i documenti nuovi (video appena sincronizzati, articoli) entrano nel grafo solo se si
+    lancia `graph build`.
+
+    Cosa fare: un tipo di job "graph" nella coda, accodato dallo scheduler per i documenti nelle
+    fonti ufficiali senza estrazione e eseguito dal worker con il modello configurato (Haiku o
+    modello aziendale), sotto il tetto di spesa; ricalcolo delle aree dopo un gruppo di
+    documenti; stato visibile nella pagina Elaborazioni.
+  note: ''
+- id: B-031
+  titolo: Collegare il server MCP a Claude Code e provarlo
+  tipo: step
+  stato: aperto
+  priorita: media
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Il servizio `mcp` funziona (provato con chiamate HTTP) ma non è ancora collegato a nessun
+    Claude Code.
+
+    Cosa fare: `claude mcp add --transport http knowledge http://localhost:8765/mcp`, poi in una
+    sessione chiedere un problema reale ("cercami argomenti inerenti a questa implementazione")
+    e controllare che usi graph_related, i link ai minuti e le citazioni. Se serve, scrivere le
+    istruzioni per Claude Desktop nel README.
+  note: ''
