@@ -313,11 +313,11 @@ voci:
 - id: B-016
   titolo: Medium porta in classifica articoli generici
   tipo: problema
-  stato: aperto
+  stato: chiuso
   priorita: media
   difficolta: bassa
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-14
+  data_chiusura: 2026-12-14
   descrizione: |-
     Il feed per tag `artificial-intelligence` di Medium produce soprattutto opinioni e guide
     generiche; consumano budget e occupano "Altre notizie".
@@ -325,7 +325,12 @@ voci:
     Cosa fare: dopo B-007 valutare se ridurre `max_items` di Medium, stringere le parole chiave o
     escludere novelty=opinion dal digest; in alternativa sostituirlo con il Medium Daily Digest
     via email (B-011).
-  note: ''
+  note: |-
+    Chiusa il 14/12 con B-022. Decisione: Medium tolto da config.yaml. Nella W50: 279 articoli,
+    rilevanza media 0.38 (105 opinioni su 202 analizzati), circa 0.05 € (24% del costo di analisi),
+    nessun evento nato da Medium. Gli articoli già salvati non entrano più nel digest: il digest
+    ignora gli item dei feed tolti o disattivati in config.yaml. Il Medium Daily Digest via email
+    (B-011) resta un'alternativa da valutare se mancassero gli articoli pratici.
 - id: B-017
   titolo: Trascrizione locale con Whisper per i video senza sottotitoli o bloccati
   tipo: miglioramento
@@ -421,11 +426,11 @@ voci:
 - id: B-022
   titolo: Rivedere soglie e parole chiave dopo una settimana con le fonti primarie
   tipo: step
-  stato: aperto
+  stato: chiuso
   priorita: media
   difficolta: bassa
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-14
+  data_chiusura: 2026-12-14
   descrizione: |-
     Dal 9/12 arrivano circa 190 notizie in più dalle fonti primarie (blog, paper, release).
 
@@ -436,7 +441,20 @@ voci:
     3. Se le release GitHub (Ollama, vLLM, Transformers) generano rumore, ridurre `max_items` o
        toglierle; valutare `interests.keywords`/`exclude` e `digest.min_relevance`.
     4. Decidere su Medium (voce B-016).
-  note: ''
+  note: |-
+    Chiusa il 14/12. Settimana 50: ~735 notizie, ~650 analizzate, costo 0.36 € (sotto 1 €).
+    Le notizie ufficiali entravano negli eventi, ma con doppioni: solo i primi 150 candidati
+    arrivavano al raggruppamento e l'LLM lasciava fuori notizie minori sulla stessa novità.
+    Decisioni (approvate dall'utente): digest.min_relevance 0.5 -> 0.7 e max_candidates
+    150 -> 250; Medium tolto (B-016); HF Daily Papers max_items 20 -> 10; nessuna modifica a
+    interests.keywords/exclude. Codice: il prompt di raggruppamento mette nell'evento anche le
+    notizie minori sulla stessa novità; il digest scarta le pre-release GitHub (rc, beta, ...),
+    le release ripetute nello stesso feed e gli item dei feed tolti dalla configurazione; una
+    risposta JSON con virgola finale viene accettata e una risposta non valida non resta in cache
+    (al massimo 2 nuove richieste). Digest W50 rigenerato (non reinviato): 14 eventi, 10 con
+    più fonti; Qwen4, Muse Ember, Amazon Ergo, Gemini 4 e GPT-6.3 Astra raccolgono ora video e
+    newsletter nello stesso evento. Restano da valutare: limite max_events non applicato dal
+    codice; HF Blog mai in un evento; molti casi d'uso AWS in "Altre notizie".
 - id: B-023
   titolo: Riprovare in automatico i video con sottotitoli bloccati da YouTube
   tipo: problema
