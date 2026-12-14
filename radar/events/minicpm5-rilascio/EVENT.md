@@ -1,7 +1,7 @@
 ---
 slug: minicpm5-rilascio
 title: "OpenBMB rilascia MiniCPM5, MoE da 15B che gira su iPhone"
-weeks: [2026-W49, 2026-W50]
+weeks: [2026-W49]
 model: claude-haiku-5-5
 prompt_version: explain-v2
 ---
@@ -34,7 +34,6 @@ Le informazioni provengono da sintesi di AlphaSignal e non da documentazione tec
 
 - [1] OpenBMB's MiniCPM5 Tops All Open Models Running Under 4B Active Parameters — AlphaSignal, 03/12/2026 · [originale](https://alphasignal.ai/news/openbmb-s-minicpm5-tops-all-open-models-running-under-4b-active-parameters) · [testo](sources/01-openbmb-s-minicpm5-tops-all-open-models.md)
 - [2] OpenBMB's MiniCPM5 Runs a 15B Model at 52 Tokens per Second on iPhones — AlphaSignal, 06/12/2026 · [originale](https://alphasignal.ai/model/openbmb-s-minicpm5-runs-a-15b-model-at-52-tokens-per-second-on-iphones) · [testo](sources/02-openbmb-s-minicpm5-runs-a-15b-model-at-5.md)
-- [3] OpenBMB's MiniCPM5 Runs Full Coding Agents on a 16GB Laptop — AlphaSignal, 11/12/2026 · [originale](https://alphasignal.ai/model/openbmb-s-minicpm5-runs-full-coding-agents-on-a-16gb-laptop) · [testo](sources/03-openbmb-s-minicpm5-runs-full-coding-agen.md)
 
 ---
 _Generato dal Knowledge RAG. Il testo spiega ciò che dicono le fonti: verifica i dettagli (comandi, versioni) nel repository o nella documentazione ufficiale._

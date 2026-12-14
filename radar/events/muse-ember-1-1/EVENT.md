@@ -8,36 +8,38 @@ prompt_version: explain-v2
 
 # Meta rilascia Muse Ember 1.1
 
-> Meta ha rilasciato Muse Ember 1.1, il suo modello più piccolo per agenti, coding e multimodale, che secondo le fonti costa circa la metà per task e supera Claude Haiku 5.5 nei benchmark indicati.
+> Meta ha rilasciato Muse Ember 1.1, il suo modello più piccolo per agenti, coding e multimodale, più efficiente e a costo ridotto rispetto alla versione precedente.
 
 ## Cos'è
 
-Muse Ember 1.1 è un aggiornamento del modello più piccolo di Meta per agenti, coding e lavoro multimodale [3]. Il modello è descritto come parte di una famiglia con Muse Wonder, più grande, che pianifica mentre Ember gestisce il volume [4].
+Muse Ember 1.1 è un aggiornamento del modello più piccolo della famiglia Muse di Meta, pensato per lavori su agenti, coding e contenuti multimodali [6][7]. Secondo la fonte primaria, è uno dei modelli sulla frontiera di efficienza: nessun modello ottiene punteggi più alti spendendo meno per task [7].
 
 ## Cosa c'è di nuovo
 
-Rispetto alla 1.0, le fonti riportano punteggi più alti su agenti, coding e multimodale, e un costo per task di circa la metà [4]. Sul Artificial Analysis Intelligence Index ottiene 41 contro 37 di Claude Haiku 5.5 [3][4]. È stata introdotta un'architettura più efficiente: i contesti lunghi incidono molto meno sul costo per nuovo token; il prezzo di input e output è sceso del 30%, il lettura dell'input in cache del 50%, ed è stato rimosso il sovrapprezzo per il contesto lungo [4]. Il modello è disponibile in OpenCode con una finestra di prova gratuita fino al 15 dicembre e contesto da 1M token [2].
+Rispetto alla 1.0, il modello è più capace su agenti, coding e multimodale [7]. Il punteggio sull'Artificial Analysis Intelligence Index è 41, davanti a Claude Haiku 5.5 [6][3]. Il costo per task è circa la metà, con prezzi di input e output ridotti del 30% e un 50% di sconto sulle letture di input dalla cache; è stata inoltre rimossa la sovrattassa sui contesti lunghi, con finestra fino a 1M di token [7][5].
 
 ## Come iniziare
 
-- Le fonti indicano OpenCode come piattaforma che ha aggiunto il modello, con prova gratuita fino al 15 dicembre [2].
-- Le fonti non descrivono comandi di installazione né nomi di identificativi del modello: per i dettagli consultare la documentazione di OpenCode e la pagina del blog Meta citata [4].
-- Per la metodologia dei benchmark, il post Meta rimanda a un report di valutazione (link non riportato nelle fonti fornite) [4].
+- Il modello è disponibile nella piattaforma OpenCode, con una finestra di prova gratuita fino al 15 dicembre [4].
+- Per la documentazione tecnica e la metodologia di valutazione, consultare il post di Meta citato come fonte primaria [7]; le fonti fornite non riportano comandi di installazione, nomi di API o repository da usare.
 
 ## Perché può interessarti
 
-Il costo per task e la gestione di contesti lunghi con prezzi ridotti lo rendono interessante per sub-agenti ad alto volume e per riuso di contesto grazie allo sconto sulla cache di input [4]. Il contesto da 1M token disponibile su OpenCode è un ulteriore punto di interesse [2].
+Può interessare chi costruisce agenti che eseguono molte sottoattività, perché Meta lo propone come sub-agente a basso costo affiancato a modelli più grandi [7]. Su benchmark agentici e di coding riporta risultati migliori della 1.0 e di Claude Haiku 5.5 [7]. Il contesto da 1M di token senza sovrattassa è un vantaggio per chi lavora con documenti lunghi [5][4].
 
 ## Limiti e cose da verificare
 
-Tutti i dati di benchmark e prezzo sono dichiarati dallo stesso Meta e da Artificial Analysis, non verificati indipendentemente da queste fonti [4]. La fonte [3] è un breve riassunto. La fonte [4] è stata troncata, quindi alcuni dettagli potrebbero mancare. I prezzi sono 'list pricing' e la promozione gratuita su OpenCode è limitata nel tempo [2][4]. Non sono riportati identificativi API né istruzioni di setup.
+I punteggi (Intelligence Index 41, costo per task circa 0,077 USD) sono dichiarati da Meta e riportati dai media, non verificati indipendentemente da questa fonte [7][6]. Le fonti non dicono come integrarlo via API né quali siano i prezzi assoluti per token. I titoli di AlphaSignal parlano di riduzioni di costo del 30% e del 99% («1% of the cost»), cifre non uniformi tra loro e da verificare sul listino ufficiale [1][5]. Le fonti sono state troncate, quindi alcuni dettagli della tabella di efficienza non sono consultabili integralmente [7].
 
 ## Fonti
 
 - [1] Meta's Muse Ember 1.1 Cuts Agent Loop Costs 30% While Beating Claude Haiku — AlphaSignal, 08/12/2026 · [originale](https://alphasignal.ai/news/meta-s-muse-ember-1-1-cuts-agent-loop-costs-30-while-beating-claude-haiku) · [testo](sources/01-meta-s-muse-ember-1-1-cuts-agent-loop-co.md)
-- [2] OpenCode Adds Meta's Muse Ember 1.1 Free Until December 15 — AlphaSignal, 08/12/2026 · [originale](https://alphasignal.ai/news/opencode-adds-meta-s-muse-ember-1-1-free-until-december-15) · [testo](sources/02-opencode-adds-meta-s-muse-ember-1-1-free.md)
-- [3] Muse Ember 1.1 — TLDR AI, 09/12/2026 · [originale](https://research.meta.ai/blog/muse-ember-1-1) · [testo](sources/03-muse-ember-1-1.md)
-- [4] https://research.meta.ai/blog/muse-ember-1-1 — Fonte primaria, data non nota · [originale](https://research.meta.ai/blog/muse-ember-1-1) · [testo](sources/04-https-research-meta-ai-blog-muse-ember-1.md)
+- [2] Meta's Ember 1.1 Tops 47 Models on Harvey's Legal Agent Benchmark — AlphaSignal, 08/12/2026 · [originale](https://alphasignal.ai/news/meta-s-ember-1-1-tops-47-models-on-harvey-s-legal-agent-benchmark) · [testo](sources/02-meta-s-ember-1-1-tops-47-models-on-harve.md)
+- [3] Meta's Muse Ember 1.1 Beats Pricier Rivals at 30% Lower Cost — AlphaSignal, 08/12/2026 · [originale](https://alphasignal.ai/news/meta-s-muse-ember-1-1-beats-pricier-rivals-at-30-lower-cost) · [testo](sources/03-meta-s-muse-ember-1-1-beats-pricier-riva.md)
+- [4] OpenCode Adds Meta's Muse Ember 1.1 Free Until December 15 — AlphaSignal, 08/12/2026 · [originale](https://alphasignal.ai/news/opencode-adds-meta-s-muse-ember-1-1-free-until-december-15) · [testo](sources/04-opencode-adds-meta-s-muse-ember-1-1-free.md)
+- [5] Meta's Muse Ember 1.1 Beats Flagship Models at 1% of the Cost — AlphaSignal, 08/12/2026 · [originale](https://alphasignal.ai/news/meta-s-muse-ember-1-1-beats-flagship-models-at-1-of-the-cost) · [testo](sources/05-meta-s-muse-ember-1-1-beats-flagship-mod.md)
+- [6] Muse Ember 1.1 — TLDR AI, 09/12/2026 · [originale](https://research.meta.ai/blog/muse-ember-1-1) · [testo](sources/06-muse-ember-1-1.md)
+- [7] https://research.meta.ai/blog/muse-ember-1-1 — Fonte primaria, data non nota · [originale](https://research.meta.ai/blog/muse-ember-1-1) · [testo](sources/07-https-research-meta-ai-blog-muse-ember-1.md)
 
 ---
 _Generato dal Knowledge RAG. Il testo spiega ciò che dicono le fonti: verifica i dettagli (comandi, versioni) nel repository o nella documentazione ufficiale._
