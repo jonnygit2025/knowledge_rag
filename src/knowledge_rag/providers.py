@@ -14,12 +14,15 @@ import httpx
 from sqlalchemy import func, select, text
 
 from knowledge_rag.costs import cost_eur, estimate_tokens, price_for
+from knowledge_rag.enrichment import EnrichmentError
 from knowledge_rag.models import ProviderCall
 from knowledge_rag.processing import fingerprint
 
 # Statuses where the provider did not process (and does not bill) the request.
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 ANTHROPIC_VERSION = "2023-06-01"
+# Automatic new attempts after an answer failed validation; then the request needs review.
+MAX_INVALID_RETRIES = 2
 
 
 class BudgetExceeded(RuntimeError):
@@ -28,6 +31,10 @@ class BudgetExceeded(RuntimeError):
 
 class RetryableProviderError(RuntimeError):
     pass
+
+
+class ProviderCallFailed(RuntimeError):
+    """The same request failed before (uncertain outcome or always invalid): review it first."""
 
 
 def demo_vector(text_value: str) -> list[float]:
@@ -80,7 +87,9 @@ class Providers:
             if previous and previous.state == "reserved":
                 raise RuntimeError("Provider request has uncertain outcome; inspect provider_calls")
             if previous and previous.state == "failed":
-                raise RuntimeError("Previous provider call failed; review before explicit retry")
+                raise ProviderCallFailed(
+                    "Previous provider call failed; review before explicit retry"
+                )
             if self.cfg.max_paid_calls_per_day == 0 and self.cfg.monthly_budget_eur == 0:
                 raise BudgetExceeded("No paid-call allowance configured (default: zero)")
             if self.cfg.max_paid_calls_per_day:
@@ -123,11 +132,54 @@ class Providers:
             if cost is not None:
                 entry.cost_eur = cost
 
-    def _billable(self, kind, model, payload, send, estimate, purpose, cost_of, scope=""):
+    def _discard(self, key, result):
+        # The answer was paid but is unusable: keep the row (its cost still counts against the
+        # budget) under a numbered key, so the same request is sent again instead of reused.
+        # When every numbered key is taken the answer is invalid every time (e.g. always cut
+        # by max_tokens): mark it "failed", which stops automatic attempts until reviewed.
+        with self.factory.begin() as session:
+            if session.bind.dialect.name == "postgresql":
+                session.execute(text("SELECT pg_advisory_xact_lock(918265)"))
+            entry = session.scalar(select(ProviderCall).where(ProviderCall.cache_key == key))
+            # Another run may already have discarded it and reserved or stored a new attempt:
+            # only the stored answer that failed validation is discarded.
+            if entry is None or entry.state != "done" or entry.result != result:
+                return
+            spare = [fingerprint([key, "invalid", n]) for n in range(1, MAX_INVALID_RETRIES + 1)]
+            taken = set(
+                session.scalars(
+                    select(ProviderCall.cache_key).where(ProviderCall.cache_key.in_(spare))
+                )
+            )
+            free = [k for k in spare if k not in taken]
+            if free:
+                entry.state, entry.cache_key = "invalid", free[0]
+            else:
+                entry.state = "failed"
+
+    def _checked(self, key, result, validate):
+        # Only a validation error drops the answer: a bug in the validator must not throw
+        # away a paid, valid answer, so any other exception leaves the cache untouched.
+        if validate is not None:
+            try:
+                validate(result)
+            except EnrichmentError:
+                self._discard(key, result)
+                raise
+        return result
+
+    def _billable(
+        self, kind, model, payload, send, estimate, purpose, cost_of, scope="", validate=None
+    ):
+        """Send (or reuse) a billed request.
+
+        `validate(result)` raising EnrichmentError drops the answer from the cache (at most
+        MAX_INVALID_RETRIES times per request, then the request is marked "failed").
+        """
         key = fingerprint([scope, kind, model, payload])
         cached = self._reserve(key, kind, model, estimate, purpose)
         if cached is not None:
-            return cached
+            return self._checked(key, cached, validate)
         try:
             result, usage = send()
         except RetryableProviderError:
@@ -139,7 +191,7 @@ class Providers:
             self._settle(key, "failed")
             raise
         self._settle(key, "done", result, usage, cost_of(usage))
-        return result
+        return self._checked(key, result, validate)
 
     def _post(self, url, headers, body, timeout=120):
         client = self.client or httpx.Client(timeout=timeout, follow_redirects=False)
@@ -159,7 +211,7 @@ class Providers:
                 client.close()
 
     # ------------------------------------------------------- OpenAI-compatible (billed)
-    def paid(self, kind, model, payload, purpose=None):
+    def paid(self, kind, model, payload, purpose=None, validate=None):
         if not self.cfg.provider_api_key.get_secret_value():
             raise ValueError("Configure PROVIDER_API_KEY for external provider calls")
         endpoint = "embeddings" if kind == "embedding" else "chat/completions"
@@ -193,11 +245,19 @@ class Providers:
             return cost_eur(price, usage, self.cfg.usd_to_eur) if price else 0.0
 
         return self._billable(
-            kind, model, payload, send, estimate, purpose, cost_of, self.cfg.provider_base_url
+            kind,
+            model,
+            payload,
+            send,
+            estimate,
+            purpose,
+            cost_of,
+            self.cfg.provider_base_url,
+            validate,
         )
 
     # ------------------------------------------------------------- Anthropic (billed)
-    def anthropic(self, model, system, user, max_tokens=800, purpose=None):
+    def anthropic(self, model, system, user, max_tokens=800, purpose=None, validate=None):
         key = self.cfg.anthropic_api_key.get_secret_value()
         if not key:
             raise ValueError("Configure ANTHROPIC_API_KEY to use the Anthropic provider")
@@ -242,14 +302,18 @@ class Providers:
         def cost_of(usage):
             return cost_eur(price, usage, self.cfg.usd_to_eur) if price else 0.0
 
+        def text_of(result):
+            return "".join(
+                block.get("text", "")
+                for block in result.get("content", [])
+                if block.get("type") == "text"
+            )
+
+        check = (lambda result: validate(text_of(result))) if validate else None
         result = self._billable(
-            "chat", model, payload, send, estimate, purpose, cost_of, "anthropic"
+            "chat", model, payload, send, estimate, purpose, cost_of, "anthropic", check
         )
-        return "".join(
-            block.get("text", "")
-            for block in result.get("content", [])
-            if block.get("type") == "text"
-        )
+        return text_of(result)
 
     # ---------------------------------------------------------------- generic LLM
     @property
@@ -258,11 +322,16 @@ class Providers:
             self.cfg.llm_model
         )
 
-    def complete(self, system, user, max_tokens=800, purpose=None, model=None):
+    def complete(self, system, user, max_tokens=800, purpose=None, model=None, validate=None):
+        """Model text. `validate(text)` raising EnrichmentError: a re-run asks again."""
         model = model or self.cfg.llm_model
         if self.cfg.llm_provider == "anthropic":
-            return self.anthropic(model, system, user, max_tokens, purpose)
+            return self.anthropic(model, system, user, max_tokens, purpose, validate)
         if self.cfg.llm_provider == "openai-compatible":
+
+            def text_of(result):
+                return result["choices"][0]["message"]["content"]
+
             result = self.paid(
                 "chat",
                 model,
@@ -274,8 +343,9 @@ class Providers:
                     ],
                 },
                 purpose,
+                (lambda result: validate(text_of(result))) if validate else None,
             )
-            return result["choices"][0]["message"]["content"]
+            return text_of(result)
         raise ValueError("No LLM provider configured (LLM_PROVIDER=none)")
 
     # ------------------------------------------------------------------ embeddings

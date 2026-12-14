@@ -48,13 +48,14 @@ from knowledge_rag.models import (
     Enrichment,
     Event,
     EventItem,
+    Feed,
     Item,
     Notification,
     Version,
     now,
 )
 from knowledge_rag.processing import fingerprint
-from knowledge_rag.providers import BudgetExceeded, RetryableProviderError
+from knowledge_rag.providers import BudgetExceeded, ProviderCallFailed, RetryableProviderError
 from knowledge_rag.radar import aware, item_text, rejected_before
 from knowledge_rag.storage import save_document
 
@@ -69,10 +70,32 @@ DEFAULTS = {
     "explain_max_tokens": 4000,
 }
 GITHUB_REPO = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/?$")
+# A GitHub release: an entry of a ".../releases.atom" feed or a ".../releases/..." page.
+GITHUB_RELEASES_FEED = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/releases\.atom$")
+GITHUB_RELEASE_PAGE = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/releases/")
+# A version with a pre-release suffix, at the start of the title or tag: "v0.40.22-rc2",
+# "v5.0.0rc1", "1.2.0-beta", "2.1.dev0". Model names later in the title do not count.
+PRE_RELEASE = re.compile(
+    r"^\s*v?\d+(?:\.\d+)*[-.]?(?:rc|alpha|beta|dev|pre(?:view)?)[-.]?\d*(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def configured_feed_urls(config):
+    """URLs of the feeds enabled in config.yaml; None when the config lists no feeds at all."""
+    if not isinstance(config, dict) or "feeds" not in config:
+        return None
+    return frozenset(
+        spec["url"]
+        for spec in config.get("feeds") or []
+        if spec.get("enabled", True) and spec.get("url")
+    )
 
 
 def digest_settings(config):
-    return {**DEFAULTS, **((config or {}).get("digest") or {})}
+    settings = {**DEFAULTS, **((config or {}).get("digest") or {})}
+    settings["feed_urls"] = configured_feed_urls(config)
+    return settings
 
 
 # --------------------------------------------------------------------------- candidates
@@ -85,16 +108,50 @@ def _latest_enrichments(session, item_ids):
     return latest
 
 
-def week_items(session, week):
+def is_release(item, feed_url):
+    """An entry of a GitHub releases feed, or a link to a GitHub release page."""
+    url = re.split(r"[?#]", item.url or "", maxsplit=1)[0]
+    return bool(GITHUB_RELEASES_FEED.match(feed_url or "") or GITHUB_RELEASE_PAGE.match(url))
+
+
+def is_pre_release(item, feed_url):
+    """A GitHub pre-release (rc, alpha, beta, dev, preview): only for release items."""
+    if not is_release(item, feed_url):
+        return False
+    url = re.split(r"[?#]", item.url or "", maxsplit=1)[0]
+    tag = url.rstrip("/").rsplit("/", 1)[-1] if GITHUB_RELEASE_PAGE.match(url) else ""
+    return bool(PRE_RELEASE.search(item.title or "") or PRE_RELEASE.search(tag))
+
+
+def _release_key(item, feed_url):
+    # The same release listed twice: same feed (or repository) and same release URL. Titles
+    # repeat across different releases ("Release", "Nightly", "v0.40.22" for its rc1 too),
+    # so the title is used only when the item has no URL. Other items are never merged.
+    if not is_release(item, feed_url):
+        return None
+    url = re.split(r"[?#]", item.url or "", maxsplit=1)[0].rstrip("/")
+    scope = str(item.feed_id) if item.feed_id else url.split("/releases/")[0]
+    if url:
+        return (scope, url)
+    title = " ".join(re.sub(r"[^\w]+", " ", (item.title or "").casefold()).split())
+    return (scope, title) if title else None
+
+
+def week_items(session, week, feed_urls=None):
     """Analysed, non-library items dated inside the week, with their latest enrichment.
 
     An item waiting to be analysed again ("new", e.g. its transcript arrived) or whose new
     analysis failed ("error") keeps its previous analysis instead of leaving the digest;
     not one put back in the queue after being filtered.
+    Left out: GitHub pre-releases, the same GitHub release listed twice by its feed (the most
+    relevant, then the most recent, stays) and, when `feed_urls` is given, items of feeds no
+    longer configured. Items without a feed (videos, e-mail newsletters) are always kept.
     """
     start, end = week_bounds(week)
-    items = session.scalars(
-        select(Item).where(
+    query = (
+        select(Item, Feed.url)
+        .outerjoin(Feed, Feed.id == Item.feed_id)
+        .where(
             Item.state.in_(["enriched", "new", "error"]),
             Item.kind != "library",
             or_(
@@ -106,7 +163,12 @@ def week_items(session, week):
                 ),
             ),
         )
-    ).all()
+    )
+    if feed_urls is not None:
+        query = query.where(or_(Item.feed_id.is_(None), Feed.url.in_(feed_urls)))
+    found = session.execute(query).all()
+    feed_urls_by_item = {item.id: feed_url for item, feed_url in found}
+    items = [item for item, feed_url in found if not is_pre_release(item, feed_url)]
     latest = _latest_enrichments(session, [i.id for i in items]) if items else {}
     rows = [
         (item, latest[item.id])
@@ -119,11 +181,22 @@ def week_items(session, week):
     rows.sort(
         key=lambda r: (-r[1].relevance, -aware(r[0].published_at or r[0].first_seen_at).timestamp())
     )
-    return rows
+    seen = set()
+    unique = []
+    for row in rows:
+        key = _release_key(row[0], feed_urls_by_item[row[0].id])
+        if key is None or key not in seen:
+            seen.add(key)
+            unique.append(row)
+    return unique
 
 
 def candidates(session, week, settings):
-    rows = [r for r in week_items(session, week) if r[1].relevance >= settings["min_relevance"]]
+    rows = [
+        r
+        for r in week_items(session, week, settings.get("feed_urls"))
+        if r[1].relevance >= settings["min_relevance"]
+    ]
     return rows[: settings["max_candidates"]]
 
 
@@ -163,6 +236,8 @@ def group_week(factory, cfg, providers, config, week):
             max_tokens=settings["group_max_tokens"],
             purpose="event_grouping",
             model=settings["model"],
+            # An unparsable answer must not stay cached: re-running the digest asks again.
+            validate=lambda text: parse_groups(text, len(data)),
         )
         groups = parse_groups(output, len(data))
     with factory.begin() as session:
@@ -268,7 +343,7 @@ def primary_urls(session, event, limit):
             url = (entity.get("url") or "").split("?")[0].rstrip("/")
             if url and GITHUB_REPO.match(url + "/"):
                 repos.append(url)
-        url = (item.url or "").split("?")[0].rstrip("/")
+        url = re.split(r"[?#]", item.url or "", maxsplit=1)[0].rstrip("/")
         if GITHUB_REPO.match(url + "/"):
             repos.append(url)
         elif item.kind == "newsletter_story" and url:
@@ -435,6 +510,10 @@ def build_week(factory, cfg, providers, config, week, read=read_external):
         report["stopped"] = str(exc)
     except EnrichmentError as exc:
         report["stopped"] = f"raggruppamento non valido: {exc}"
+    except ProviderCallFailed as exc:
+        # Failed before (or invalid at every attempt): the digest is still written, the
+        # request waits for an explicit review of provider_calls.
+        report["stopped"] = f"raggruppamento bloccato, verificare provider_calls: {exc}"
     with factory() as session:
         event_ids = [e.id for e in week_events(session, week)]
     for event_id in event_ids:
