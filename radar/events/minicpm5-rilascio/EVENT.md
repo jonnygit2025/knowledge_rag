@@ -1,39 +1,40 @@
 ---
 slug: minicpm5-rilascio
 title: "OpenBMB rilascia MiniCPM5, MoE da 15B che gira su iPhone"
-weeks: [2026-W49]
+weeks: [2026-W49, 2026-W50]
 model: claude-haiku-5-5
 prompt_version: explain-v2
 ---
 
 # OpenBMB rilascia MiniCPM5, MoE da 15B che gira su iPhone
 
-> OpenBMB ha rilasciato MiniCPM5, un modello MoE da 15B con licenza Apache 2.0 che, secondo le fonti, gira su iPhone.
+> OpenBMB ha rilasciato MiniCPM5, un modello MoE da 15B che attiva solo circa 2,5-2,8B parametri per token e, secondo le fonti, gira su iPhone e laptop da 16GB.
 
 ## Cos'è
 
-MiniCPM5 è un modello di ragionamento open-weight di tipo mixture-of-experts da 15B parametri, che attiva circa 2,8B parametri per token [1]. Secondo una fonte, il modello è dichiarato sotto licenza Apache 2.0 [1].
+MiniCPM5 è un modello di ragionamento Mixture-of-Experts da 15B parametri che attiva solo 2,8B parametri per token [1]. Le fonti lo descrivono come modello open weights con licenza Apache 2.0 [1]. Un'altra fonte indica la variante MiniCPM5-15B-A2.5B, con 2,5B parametri attivi [2][3].
 
 ## Cosa c'è di nuovo
 
-Secondo le fonti, MiniCPM5 si posiziona al primo posto nell'Intelligence Index tra i modelli open-weight con meno di 4B di parametri attivi [1]. Una fonte riporta che un modello da 15B sia eseguibile su iPhone a circa 52 token al secondo [2], mentre un'altra fonte, della stessa testata, indica 30 token al secondo, con un numero di parametri attivi diverso (2,5B) [2]. Le due fonti non sono coerenti tra loro su questi dati.
+Secondo le fonti, il modello raggiunge il livello di ragionamento oro dell'IMO e supera gli altri modelli open sotto i 4B di parametri attivi nell'Intelligence Index [1][3]. Sarebbe eseguibile su iPhone a circa 30 token al secondo [2]; un titolo parla anche di 52 token al secondo, dato non confermato dal testo [2]. Viene inoltre indicato come capace di far girare agenti di coding completi su un laptop da 16GB [3].
 
 ## Come iniziare
 
-Le fonti fornite non indicano repository, istruzioni di installazione né comandi d'uso. Per iniziare, consultare la pagina ufficiale di OpenBMB o il repository del progetto MiniCPM, che non è citato nelle fonti disponibili [1][2].
+Le fonti non indicano repository, comandi di installazione o procedure d'uso. Per iniziare, cerca il repository ufficiale di OpenBMB sul loro profilo GitHub o Hugging Face e consulta la model card, che dovrebbe riportare pesi, requisiti e istruzioni di esecuzione.
 
 ## Perché può interessarti
 
-Un modello di ragionamento competitivo con pochi parametri attivi e licenza permissiva può interessare chi vuole eseguire inferenza in locale o su dispositivi mobili [1][2].
+Un modello di ragionamento competitivo che gira localmente su hardware consumer, con licenza permissiva, può interessare chi vuole eseguire agenti di coding o inferenza offline senza dipendere da API cloud [1][3].
 
 ## Limiti e cose da verificare
 
-Le due fonti riportano numeri diversi per i parametri attivi (2,8B contro 2,5B) e per la velocità (52 contro 30 token al secondo) [1][2]. Le affermazioni sul punteggio in classifica e sul ragionamento di livello medaglia d'oro IMO provengono da descrizioni giornalistiche sintetiche, non da benchmark verificati. Le fonti non descrivono la configurazione hardware né il quantizzazione usata per l'esecuzione su iPhone. Da verificare sul repository ufficiale prima di riportare i numeri.
+Le informazioni provengono da sintesi di AlphaSignal e non da documentazione tecnica primaria: i benchmark (Intelligence Index, IMO) e le velocità (30 o 52 token/s) non sono verificati e le fonti si contraddicono sul numero di parametri attivi (2,5B o 2,8B) [1][2]. Non è chiaro quale configurazione hardware o quantizzazione sia usata per i dati su iPhone e laptop.
 
 ## Fonti
 
 - [1] OpenBMB's MiniCPM5 Tops All Open Models Running Under 4B Active Parameters — AlphaSignal, 03/12/2026 · [originale](https://alphasignal.ai/news/openbmb-s-minicpm5-tops-all-open-models-running-under-4b-active-parameters) · [testo](sources/01-openbmb-s-minicpm5-tops-all-open-models.md)
 - [2] OpenBMB's MiniCPM5 Runs a 15B Model at 52 Tokens per Second on iPhones — AlphaSignal, 06/12/2026 · [originale](https://alphasignal.ai/model/openbmb-s-minicpm5-runs-a-15b-model-at-52-tokens-per-second-on-iphones) · [testo](sources/02-openbmb-s-minicpm5-runs-a-15b-model-at-5.md)
+- [3] OpenBMB's MiniCPM5 Runs Full Coding Agents on a 16GB Laptop — AlphaSignal, 11/12/2026 · [originale](https://alphasignal.ai/model/openbmb-s-minicpm5-runs-full-coding-agents-on-a-16gb-laptop) · [testo](sources/03-openbmb-s-minicpm5-runs-full-coding-agen.md)
 
 ---
 _Generato dal Knowledge RAG. Il testo spiega ciò che dicono le fonti: verifica i dettagli (comandi, versioni) nel repository o nella documentazione ufficiale._

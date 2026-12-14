@@ -1,0 +1,11 @@
+---
+title: "Obfuscation as the Next Stage of Prompt Injections"
+source: "Hugging Face Daily Papers"
+url: "https://tldr.takara.ai/p/2612.11588"
+date: "07/12/2026"
+document_id: "8fa88e44-fcdb-4a3e-b6ea-c21f9fb6b780"
+---
+
+# Obfuscation as the Next Stage of Prompt Injections
+
+Obfuscation as the Next Stage of Prompt Injections Prompt injection attacks are typically written in plain text, so anyone who finds one can read what it does. Malware started out the same way, but improved defenses pushed attackers toward ever more sophisticated obfuscation. We show that promptware will follow the same path. We build Dolos, an adversarial image that contains an obfuscated prompt injection targeted at an open model. The image appears benign until an attacker-chosen trigger phrase appears. The agent is then tricked into performing a malicious action, such as exfiltrating data. Compared to prior attacks, Dolos is similarly effective but significantly harder to reverse-engineer. A defender who holds the image, knows that it is malicious, and queries the targeted model recovers the payload in only 6% of cases, compared to 77-81% for prior attacks. When the model targeted by Dolos is itself unknown, the defender does no better than chance at identifying it among seven candidates in most cases. Obfuscated promptware such as Dolos will not be impossible to reverse-engineer. Indeed, the defender moves last, with the obfuscated image in hand. But moving last only helps with the right tools, and we expect that defenders will need stronger model interpretability and introspection methods to fight back.
