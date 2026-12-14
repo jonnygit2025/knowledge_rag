@@ -688,3 +688,81 @@ voci:
     e controllare che usi graph_related, i link ai minuti e le citazioni. Se serve, scrivere le
     istruzioni per Claude Desktop nel README.
   note: ''
+- id: B-032
+  titolo: Raggruppamento degli eventi deterministico, meno dipendente dall'LLM
+  tipo: miglioramento
+  stato: aperto
+  priorita: media
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Oggi un LLM decide da solo quali notizie formano un evento. Il risultato cambia da
+    un'esecuzione all'altra (due rigenerazioni della W50 hanno dato 14 e poi 10 eventi), un
+    evento vecchio ("GPT-6.2 Astra") è stato riusato per notizie non sue e non si può spiegare
+    perché due notizie sono state unite o separate. Il limite max_events è solo nel prompt.
+
+    Obiettivo: lo stesso input dà sempre gli stessi eventi, con un motivo verificabile.
+
+    Cosa fare:
+    1. Somiglianza tra notizie: embedding già calcolati (Qdrant), parole del titolo ed entità
+       principale (main_entity dell'analisi). Esempio di regola: stessa entità (Qwen4, Muse
+       Ember...) e uscite a pochi giorni di distanza = stessa novità.
+    2. Unione a cascata (clustering) con una soglia configurabile in config.yaml.
+    3. Importanza dell'evento calcolata e non decisa dal modello: rilevanza massima, numero di
+       fonti diverse, presenza di una fonte ufficiale.
+    4. LLM solo per il titolo dell'evento ed eventualmente per i casi dubbi vicini alla soglia.
+    5. Taglio a max_events applicato dal codice.
+
+    Verifica: confronto sulla W50 e sulla W51 tra il metodo attuale e quello nuovo (eventi,
+    doppioni, notizie ufficiali incluse, costo); due esecuzioni sullo stesso input devono dare
+    lo stesso risultato.
+  note: Nasce dalla chiusura di B-022 (14/12).
+- id: B-033
+  titolo: Le notizie dell'HF Blog non entrano mai negli eventi
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Nella W50 8 articoli dell'Hugging Face Blog avevano rilevanza >= 0.8 (es. recall-eval,
+    SPECTER3, Olmo su TPU) e nessuno è finito in un evento; al massimo compaiono in "Altre
+    notizie".
+
+    Cosa fare: capire se sono notizie davvero isolate o se il raggruppamento le penalizza
+    (stesso articolo anche su TLDR o AlphaSignal ma non unito). Da rivedere dopo B-032, che
+    potrebbe risolverlo.
+  note: Nasce dalla chiusura di B-022 (14/12).
+- id: B-034
+  titolo: '"Altre notizie" dominata dai casi d''uso AWS'
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Nella W50 6 notizie su 10 di "Altre notizie" erano casi d'uso aziendali del blog AWS
+    Machine Learning (Jamf, AgentCore, SageMaker...): rilevanza alta ma poco interesse.
+
+    Cosa fare, a scelta: ridurre max_items di AWS, aggiungere parole da escludere, oppure al
+    massimo 2 notizie per fonte in "Altre notizie" (nuova chiave digest, es. max_others_per_source).
+  note: Nasce dalla chiusura di B-022 (14/12).
+- id: B-035
+  titolo: L'export di radar/ non cancella i file vecchi delle fonti
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Quando un evento viene rigenerato, i file in radar/events/<evento>/sources/ non più citati
+    dall'EVENT.md restano nella cartella e finiscono nei commit (il 14/12 ne sono stati tolti 37
+    a mano dopo le rigenerazioni della W50).
+
+    Cosa fare: in export_event (weekly.py), dopo aver scritto l'evento, cancellare i file di
+    sources/ che l'EVENT.md non cita più; test con un evento rigenerato con meno fonti.
+  note: Nasce dalla chiusura di B-022 (14/12).
