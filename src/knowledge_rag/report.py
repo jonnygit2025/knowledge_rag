@@ -633,7 +633,9 @@ def _event_html(event):
         label = f"{section['heading']} (evento {n})"
         body.append(
             f'<div class="sezione sezione-{section["ui"]}"{_attrs(skey, label)}>'
-            f"<h3>{escape(section['heading'])}</h3>{_rich(section['text'], cite)}</div>"
+            f"<h3>{escape(section['heading'])}</h3>"
+            # The explanation text sits on a light note background; the heading stays as is.
+            f'<div class="testo">{_rich(section["text"], cite)}</div></div>'
         )
     if body:
         parts.append(f'<div class="corpo">{"".join(body)}</div>')  # two columns (CSS)

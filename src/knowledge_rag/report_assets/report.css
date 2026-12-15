@@ -16,6 +16,7 @@
   --color-rule: oklch(87% 0.008 260);
   --color-rule-strong: oklch(30% 0.014 260);
   --color-tint: oklch(96.5% 0.006 85);
+  --color-note: oklch(95.5% 0.03 85);        /* light camel, behind explanation text */
   --color-accent: oklch(52% 0.17 32);
   --color-link: oklch(36% 0.08 255);
 
@@ -358,6 +359,13 @@ li.categoria-altro { background: none; color: inherit; }
   padding-left: var(--space-xs);
 }
 .sezione p, .sezione li { text-align: left; }
+.sezione .testo {
+  background: var(--color-note);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: 2pt;
+}
+.sezione .testo > :first-child { margin-top: 0; }
+.sezione .testo > :last-child { margin-bottom: 0; }
 .sezione ul, .sezione ol { padding-left: 4mm; }
 .sezione code { overflow-wrap: anywhere; }
 /* Fenced code blocks: kept as written, wrapped so long lines stay inside the page. */
