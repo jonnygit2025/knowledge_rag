@@ -766,3 +766,119 @@ voci:
     Cosa fare: in export_event (weekly.py), dopo aver scritto l'evento, cancellare i file di
     sources/ che l'EVENT.md non cita più; test con un evento rigenerato con meno fonti.
   note: Nasce dalla chiusura di B-022 (14/12).
+- id: B-036
+  titolo: Report PDF settimanale e sezione Design nell'app
+  tipo: miglioramento
+  stato: chiuso
+  priorita: media
+  difficolta: media
+  data_inizio: 2026-12-14
+  data_chiusura: 2026-12-15
+  descrizione: |-
+    L'email del digest oggi è un elenco minimo di titoli. Obiettivo: un report PDF curato e
+    approfondito (copertina, la settimana in breve, timeline per giorno con etichette delle fonti,
+    una pagina per evento con cos'è, novità, perché conta, come iniziare, avvertenze e fonti;
+    altre notizie) e un'email introduttiva leggera con il PDF allegato.
+
+    Cosa fare:
+    1. Nuova sezione "Design" nell'app con la sottosezione "PDF": anteprima A4 del report con i
+       dati veri, ogni elemento con un id leggibile (data-ui-key); clic su un elemento, nota,
+       "Copia istruzioni" da incollare in chat (editor adattato da flussi_dataload), esporta e
+       importa le note in JSON, pulsante "Genera PDF di prova".
+    2. Un solo modello HTML/CSS per anteprima e PDF; primo design con la skill Hallmark.
+    3. PDF generato con WeasyPrint nel container; mai nel repository (solo email o PC).
+    4. Email introduttiva con il PDF allegato; se il PDF fallisce l'email parte senza allegato.
+       Collegamento all'invio del lunedì solo dopo l'approvazione del design.
+  note: |-
+    Chiusa il 15/12. Fatto: report PDF (report.py, design Hallmark tema Almanac, font Charis SIL
+    e JetBrains Mono, WeasyPrint nel container); comandi `report` ed `email-preview` (scrivono in
+    data/, fuori da git); pagina Design > PDF con anteprima A4, note sugli elementi (data-ui-key),
+    Copia istruzioni, esporta/importa note e PDF di prova scaricabile; email introduttiva con PDF
+    allegato dietro `report.email_pdf` (spenta): se il PDF o la nuova email falliscono parte
+    l'email di sempre, se il server rifiuta il messaggio per dimensione si reinvia senza PDF.
+    Decisioni: niente audio, niente Impeccable; note in memoria con esporta/importa; le fonti
+    primarie compaiono nell'elenco ma non contano nei numeri della settimana.
+    Da fare dall'utente: rifinire il design con le note dalla pagina Design, poi attivare
+    report.email_pdf in config.yaml (prima una email di prova, solo con permesso).
+- id: B-037
+  titolo: Il grafo risponde anche quando non conosce l'argomento
+  tipo: problema
+  stato: aperto
+  priorita: media
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Il grafo copre 8 documenti su 1387 (tutti su second brain, Obsidian, LangChain), ma
+    `graph cerca` restituisce sempre qualcosa: cercando "Canva" esce "Obsidian Canvas", e 8
+    ricerche su design, PDF ed email il 14/12 hanno dato solo consigli non pertinenti.
+
+    Cosa fare: soglia di pertinenza sotto la quale rispondere "nulla nel grafo su questo
+    argomento", indicando quanti documenti sono coperti; vale anche per lo strumento MCP.
+    Collegato a B-029.
+  note: Emerso dalla ricerca sugli strumenti di design del 14/12.
+- id: B-038
+  titolo: Ricerca nelle fonti senza costo (ask senza LLM)
+  tipo: miglioramento
+  stato: aperto
+  priorita: media
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    `knowledge-rag ask` chiama sempre l'LLM a pagamento per la risposta (cli.py, comando ask):
+    non c'è un modo per vedere solo i passaggi trovati.
+
+    Cosa fare: opzione `--solo-fonti` (e lo stesso nella pagina di ricerca) che mostra i
+    passaggi con titolo, fonte, data e minuto, senza generare la risposta.
+  note: Emerso dalla ricerca sugli strumenti di design del 14/12.
+- id: B-039
+  titolo: Molti articoli salvati sono solo un'anteprima ("Continue reading on...")
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Articoli di Medium, Towards AI e alcune voci di AlphaSignal (es. Figma MCP Server) hanno
+    nel database solo le prime righe, che finiscono con "Continue reading on...": la ricerca
+    non trova il contenuto vero.
+
+    Cosa fare: contare quanti documenti sono troncati e da quali fonti; per le fonti che lo
+    permettono usare fetch_article; per Medium (tolto dal radar con B-016) valutare se tenere
+    gli articoli già salvati.
+  note: Emerso dalla ricerca sugli strumenti di design del 14/12.
+- id: B-040
+  titolo: Video senza elemento nel radar (es. Beggiato "Le 3 skill...")
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: bassa
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Il video "Le 3 skill che trasformano Claude in un designer senior" (Giovanni Beggiato,
+    27/11) è tra i documenti ma, secondo la ricerca del 14/12, non ha un elemento nel radar:
+    non compare negli arricchimenti né nel digest.
+
+    Cosa fare: verificare il caso, contare i video senza elemento e capirne la causa (es. video
+    aggiunti prima di una migrazione o con add-video), poi crearli o documentare il motivo.
+  note: Da verificare; dato riportato da un sotto-agente, non ricontrollato.
+- id: B-041
+  titolo: Errori di trascrizione nei documenti già salvati
+  tipo: problema
+  stato: aperto
+  priorita: bassa
+  difficolta: media
+  data_inizio:
+  data_chiusura:
+  descrizione: |-
+    Il glossario (config.yaml) corregge solo i documenti nuovi. Nei documenti già salvati
+    restano "Cloud" al posto di Claude, "Unpeckable" (Impeccable), "AI slope" (AI slop),
+    "ClockCode": la ricerca di "Claude design" non trova "Cloud design".
+
+    Cosa fare: comando che applica il glossario ai documenti esistenti creando una nuova
+    versione (con anteprima delle sostituzioni prima di salvare), oppure ricerca che tiene
+    conto degli alias del glossario.
+  note: Emerso dalla ricerca sugli strumenti di design del 14/12.
