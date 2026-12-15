@@ -1,0 +1,40 @@
+/* On-screen preview of the weekly report (Design > PDF page of the app).
+ * Screen only: the whole file is one @media screen block, so the PDF (print) is unchanged.
+ * The sheet is A4 wide and centred on a grey desk; a band marks every page break of the PDF:
+ * before .pagina-breve (the cover breaks after itself), .evento, .altre and .eventi-vuoti
+ * (break-before: page in report.css). .pagina-breve's own break-after is the band before
+ * the first .evento, so no break gets two bands.
+ * Highlights use outlines only: they never move the layout.
+ */
+@media screen {
+  html { background: #c9c9c4; }
+  body {
+    box-sizing: border-box;
+    width: 210mm;
+    min-height: 297mm;
+    margin: 24px auto 140px auto;
+    padding: 16mm 18mm 20mm 18mm;
+    background: var(--color-paper, #fff);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), 0 8px 28px rgba(0, 0, 0, 0.18);
+  }
+  .pagina-breve::before,
+  .evento::before,
+  .altre::before,
+  .eventi-vuoti::before {
+    content: "salto di pagina";
+    display: block;
+    height: 9mm;
+    margin: 20mm -18mm 21mm -18mm;
+    background: #c9c9c4;
+    box-shadow: inset 0 6px 6px -6px rgba(0, 0, 0, 0.35), inset 0 -6px 6px -6px rgba(0, 0, 0, 0.35);
+    color: #55554f;
+    font: 10px/9mm system-ui, sans-serif;
+    letter-spacing: 1px;
+    text-align: center;
+    text-transform: uppercase;
+  }
+  body.ui-inspecting, body.ui-inspecting * { cursor: crosshair !important; }
+  [data-ui-noted] { outline: 2px dashed #bc5a27; outline-offset: 2px; }
+  [data-ui-hover] { outline: 2px solid #bc5a27 !important; outline-offset: 2px; }
+  [data-ui-selected] { outline: 3px solid #043946 !important; outline-offset: 2px; }
+}

@@ -11,6 +11,7 @@ Every LLM call goes through `Providers.complete`: budget-capped and cached by in
 re-running the same week with the same data costs nothing and produces the same files.
 """
 
+import logging
 import os
 import re
 import smtplib
@@ -58,6 +59,8 @@ from knowledge_rag.processing import fingerprint
 from knowledge_rag.providers import BudgetExceeded, ProviderCallFailed, RetryableProviderError
 from knowledge_rag.radar import aware, item_text, rejected_before
 from knowledge_rag.storage import save_document
+
+log = logging.getLogger(__name__)
 
 DEFAULTS = {
     "min_relevance": 0.5,
@@ -289,16 +292,18 @@ def week_events(session, week):
 # ------------------------------------------------------------------------------ sources
 def event_sources(session, event):
     """Numbered sources of an event: its items (all weeks), then archived primary sources."""
-    items = session.scalars(
-        select(Item)
+    rows = session.execute(
+        select(Item, EventItem.week)
         .join(EventItem, EventItem.item_id == Item.id)
         .where(EventItem.event_id == event.id)
         .order_by(Item.published_at.nulls_last(), Item.first_seen_at)
     ).all()
+    items = [item for item, _ in rows]
     latest = _latest_enrichments(session, [i.id for i in items]) if items else {}
     sources = []
-    for item in items:
+    for item, item_week in rows:
         text, _ = item_text(session, item)
+        feed = session.get(Feed, item.feed_id) if item.feed_id else None
         sources.append(
             {
                 "title": item.title,
@@ -308,6 +313,11 @@ def event_sources(session, event):
                 "text": text or item.title,
                 "summary": latest[item.id].summary if item.id in latest else "",
                 "document_id": str(item.document_id),
+                # Provenance for the report's source categories (not part of the prompt).
+                "kind": item.kind,
+                "feed_url": feed.url if feed else "",
+                "feed_kind": feed.kind if feed else "",
+                "week": item_week,
             }
         )
     for extra in event.sources or []:
@@ -324,6 +334,10 @@ def event_sources(session, event):
                 "text": version.corrected_text,
                 "summary": "",
                 "document_id": str(document.id),
+                "kind": "primary",
+                "feed_url": "",
+                "feed_kind": "",
+                "week": None,  # attached to the event, not to a week
             }
         )
     return sources
@@ -370,6 +384,38 @@ def fetch_primary_sources(factory, cfg, event_id, limit, read=read_external):
 
 
 # --------------------------------------------------------------------------- explanation
+def explanation_key(model, title, sources, prompt_version=EXPLAIN_PROMPT_VERSION):
+    """Fingerprint of an explanation's input: same key, same sources and numbering."""
+    return fingerprint([prompt_version, model, title, [(s["title"], s["text"]) for s in sources]])
+
+
+def explanation_is_current(event, model, sources):
+    """The stored explanation was written from exactly these numbered sources."""
+    return event.state == "explained" and event.input_hash == explanation_key(
+        model, event.title, sources
+    )
+
+
+def explanation_matches_sources(event, sources, fallback_models=()):
+    """The stored explanation was written from exactly these numbered sources, by any model.
+
+    For showing an explanation (report), not for deciding whether to write it again
+    (`explanation_is_current`): a later change of LLM_MODEL must not hide past ones. The key
+    is rebuilt with the model and prompt version saved with the explanation; rows without a
+    saved model try `fallback_models` (e.g. the digest's model, then the current one).
+    """
+    if event.state != "explained" or not event.input_hash:
+        return False
+    # "" is a valid model name (no LLM configured): only None means "not saved".
+    models = [event.model] if event.model is not None else fallback_models
+    models = [m for m in models if m is not None]
+    version = event.prompt_version or EXPLAIN_PROMPT_VERSION
+    return any(
+        event.input_hash == explanation_key(model, event.title, sources, version)
+        for model in dict.fromkeys(models)
+    )
+
+
 def explain_event(factory, cfg, providers, config, event_id, read=read_external):
     """Write or refresh the explanation when the event's sources changed."""
     settings = digest_settings(config)
@@ -379,10 +425,8 @@ def explain_event(factory, cfg, providers, config, event_id, read=read_external)
         event = session.get(Event, event_id)
         sources = event_sources(session, event)
         title = event.title
-        key = fingerprint(
-            [EXPLAIN_PROMPT_VERSION, model, title, [(s["title"], s["text"]) for s in sources]]
-        )
-        if event.state == "explained" and event.input_hash == key:
+        key = explanation_key(model, title, sources)
+        if explanation_is_current(event, model, sources):
             return "unchanged"
     try:
         output = providers.complete(
@@ -581,12 +625,21 @@ def digest_email(session, cfg, week):
     return subject, "\n".join(text_lines), html
 
 
-def smtp_send(cfg, recipients, subject, text, html):
+def build_message(cfg, recipients, subject, text, html, attachments=()):
+    """The MIME message: text and HTML alternatives, then (filename, bytes, mime) attachments."""
     message = EmailMessage()
     message["Subject"], message["From"] = subject, cfg.mail_from or cfg.smtp_user
     message["To"] = ", ".join(recipients)
     message.set_content(text)
     message.add_alternative(html, subtype="html")
+    for filename, data, mime in attachments:
+        maintype, _, subtype = mime.partition("/")
+        message.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
+    return message
+
+
+def smtp_send(cfg, recipients, subject, text, html, attachments=()):
+    message = build_message(cfg, recipients, subject, text, html, attachments)
     with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=30) as server:
         if cfg.smtp_starttls:
             server.starttls()
@@ -595,13 +648,47 @@ def smtp_send(cfg, recipients, subject, text, html):
         server.send_message(message)
 
 
-def send_digest(factory, cfg, week, force=False, sender=smtp_send):
-    """E-mail the digest once per recipient and week (`force` sends it again)."""
+def send_digest(factory, cfg, week, force=False, sender=smtp_send, config=None):
+    """E-mail the digest once per recipient and week (`force` sends it again).
+
+    `config` is config.yaml: with `report.email_pdf: true` the e-mail is the short
+    introduction of `report_email` with the PDF report attached. Without it (or with
+    `config=None`) the plain digest e-mail is sent, as before. The new e-mail never stops
+    the sending:
+    - invalid `report` settings or any error building the new e-mail: the plain digest
+      e-mail is sent instead;
+    - PDF not rendered: the new e-mail goes out without the attachment;
+    - the server refuses the message with the attachment as too large (SMTP 552, or 554
+      mentioning the size; `_too_large`): one retry without it. Any other failure of the
+      sending with the attachment (timeout, dropped connection, ...) is not retried, since
+      the message may already have been delivered: the recipients are marked "error" with
+      that first error and it is raised, as for the plain sending.
+    The error is logged, kept in the recipients' Notification.last_error (state "sent") and
+    returned as `pdf_error`. Only a failure of the plain sending marks them "error".
+    """
     recipients = [r.strip() for r in cfg.mail_to.split(",") if r.strip()]
     if not cfg.smtp_host or not recipients:
         raise ValueError("Configure SMTP_HOST and MAIL_TO in .env to send the digest")
-    with factory() as session:
-        subject, text, html = digest_email(session, cfg, week)
+    mail, pdf_error = None, None
+    if config is not None:
+        try:
+            if _email_pdf(config):
+                from knowledge_rag.report_email import compose  # report imports this module
+
+                with factory() as session:
+                    mail = compose(session, cfg, config, week)
+                pdf_error = mail["pdf_error"]
+        except Exception as exc:  # the new e-mail must never block the digest
+            mail, pdf_error = None, f"email con PDF non generata: {_error(exc)}"
+        if pdf_error:
+            log.warning("Report PDF of %s not attached: %s", week, pdf_error)
+    if mail is None:
+        with factory() as session:
+            subject, text, html = digest_email(session, cfg, week)
+        attachments = []
+    else:
+        subject, text, html = mail["subject"], mail["text"], mail["html"]
+        attachments = mail["attachments"]
     pending = []
     with factory.begin() as session:
         for recipient in recipients:
@@ -620,7 +707,17 @@ def send_digest(factory, cfg, week, force=False, sender=smtp_send):
     if not pending:
         return {"sent": 0, "skipped": len(recipients)}
     try:
-        sender(cfg, pending, subject, text, html)
+        if attachments:
+            try:
+                sender(cfg, pending, subject, text, html, attachments=attachments)
+            except Exception as exc:
+                if not _too_large(exc):
+                    raise
+                pdf_error = f"invio con allegato fallito, inviata senza PDF: {_error(exc)}"
+                log.warning("Digest %s with PDF not sent, retrying without: %s", week, exc)
+                sender(cfg, pending, subject, mail["text_without_pdf"], mail["html_without_pdf"])
+        else:
+            sender(cfg, pending, subject, text, html)
     except Exception as exc:
         with factory.begin() as session:
             for note in session.scalars(
@@ -628,7 +725,7 @@ def send_digest(factory, cfg, week, force=False, sender=smtp_send):
                     Notification.week == week, Notification.recipient.in_(pending)
                 )
             ):
-                note.state, note.last_error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
+                note.state, note.last_error = "error", _error(exc)
         raise
     with factory.begin() as session:
         for note in session.scalars(
@@ -636,5 +733,32 @@ def send_digest(factory, cfg, week, force=False, sender=smtp_send):
                 Notification.week == week, Notification.recipient.in_(pending)
             )
         ):
-            note.state, note.sent_at, note.last_error = "sent", now(), None
-    return {"sent": len(pending), "skipped": len(recipients) - len(pending)}
+            note.state, note.sent_at = "sent", now()
+            note.last_error = f"PDF non allegato: {pdf_error}" if pdf_error else None
+    result = {"sent": len(pending), "skipped": len(recipients) - len(pending)}
+    if pdf_error:
+        result["pdf_error"] = pdf_error
+    return result
+
+
+def _too_large(exc):
+    """Whether the SMTP server refused the message for its size (only then a retry is safe)."""
+    if not isinstance(exc, smtplib.SMTPResponseException):
+        return False
+    if exc.smtp_code == 552:
+        return True
+    message = exc.smtp_error
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", "replace")
+    message = str(message).casefold()
+    return exc.smtp_code == 554 and any(w in message for w in ("size", "dimension", "too large"))
+
+
+def _error(exc):
+    return f"{type(exc).__name__}: {str(exc)[:300]}"
+
+
+def _email_pdf(config):
+    from knowledge_rag.report_email import report_settings
+
+    return report_settings(config)["email_pdf"]

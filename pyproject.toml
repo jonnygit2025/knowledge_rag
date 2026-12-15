@@ -20,6 +20,9 @@ dependencies = [
   "typer>=0.15,<1",
   "pypdf>=5,<7",
   "networkx>=3.4",
+  # Weekly PDF report: needed by the worker (e-mail attachment) and by the UI (test PDF), so
+  # it is a base dependency; its system libraries (Pango) are installed in the Dockerfile.
+  "weasyprint>=66,<71",
 ]
 
 [dependency-groups]

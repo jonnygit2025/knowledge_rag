@@ -127,6 +127,15 @@ digest:
   group_max_tokens: 3000
   explain_max_tokens: 4000
 
+# --- Report PDF settimanale (comandi `report` ed `email-preview`).
+report:
+  # false (default): l'email del lunedì resta il digest di sempre (elenco eventi con link).
+  # true: email breve in HTML (numeri della settimana, in breve, eventi) con il report PDF
+  # allegato (Radar-<settimana>.pdf, generato in memoria). Se il PDF non si genera l'email
+  # parte comunque, senza allegato; l'errore va nel log e nello stato dell'invio.
+  # Prima di attivarla: knowledge-rag email-preview --week 2026-W50 --with-pdf
+  email_pdf: false
+
 # Prezzi in USD per milione di token. claude-haiku-5-5, sonnet e opus 5.5 sono già inclusi.
 # Per un modello aziendale/locale: input 0 e output 0.
 # Grafo della conoscenza (knowledge-rag graph ..., pagina Grafo). Tutte le chiavi sono facoltative.

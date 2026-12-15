@@ -1,0 +1,483 @@
+/* Hallmark · genre: editorial · macrostructure: Long Document (print) · theme: Almanac (adapted to A4)
+ * tone: editorial, sober, technical · anchor hue: vermilion 28 · enrichment: none (typography only)
+ * nav: N6 masthead (cover) · footer: Ft4 dense colophon
+ * pre-emit critique: P4 H4 E4 S4 R5 V4
+ *
+ * WeasyPrint 70, print first: blocks, tables, multi-column and simple flex only; no grid,
+ * fit-content, text-shadow, color-mix() or scripts. Every colour and font is a token below.
+ */
+
+:root {
+  /* Paper and ink (OKLCH). */
+  --color-paper: oklch(99.2% 0.004 85);
+  --color-ink: oklch(23% 0.014 260);
+  --color-ink-2: oklch(40% 0.014 260);
+  --color-ink-3: oklch(50% 0.012 260);
+  --color-rule: oklch(87% 0.008 260);
+  --color-rule-strong: oklch(30% 0.014 260);
+  --color-tint: oklch(96.5% 0.006 85);
+  --color-accent: oklch(52% 0.17 32);
+  --color-link: oklch(36% 0.08 255);
+
+  /* Source categories: tinted chip, darker ink of the same hue. */
+  --color-cat-ufficiale-bg: oklch(93.5% 0.035 250);
+  --color-cat-ufficiale-ink: oklch(38% 0.12 255);
+  --color-cat-newsletter-bg: oklch(93.5% 0.06 85);
+  --color-cat-newsletter-ink: oklch(42% 0.09 65);
+  --color-cat-video-bg: oklch(93.5% 0.035 320);
+  --color-cat-video-ink: oklch(40% 0.13 320);
+  --color-cat-paper-bg: oklch(93.5% 0.045 155);
+  --color-cat-paper-ink: oklch(38% 0.09 155);
+  --color-cat-altro-bg: oklch(92.5% 0.004 260);
+  --color-cat-altro-ink: oklch(40% 0.012 260);
+
+  /* Fonts: Charis SIL (text and display), JetBrains Mono (labels, data, code). */
+  --font-text: "Charis SIL", "DejaVu Serif", serif;
+  --font-mono: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+
+  /* Type scale (pt, print). */
+  --text-label: 6.8pt;
+  --text-meta: 7.5pt;
+  --text-small: 8.6pt;
+  --text-body: 9.8pt;
+  --text-lede: 12pt;
+  --text-h3: 10.5pt;
+  --text-h2: 20pt;
+  --text-masthead: 64pt;
+
+  /* Space (4 pt steps, in mm for print). */
+  --space-2xs: 0.7mm;
+  --space-xs: 1.4mm;
+  --space-sm: 2.8mm;
+  --space-md: 4.2mm;
+  --space-lg: 7mm;
+  --space-xl: 11mm;
+  --space-2xl: 18mm;
+
+  --rule-hair: 0.4pt;
+  --rule-strong: 1.4pt;
+}
+
+@page {
+  size: A4;
+  margin: 21mm 18mm 20mm 18mm;
+  background: var(--color-paper);
+  @top-left {
+    content: "Radar AI · " string(settimana);
+    font-family: var(--font-mono);
+    font-size: var(--text-label);
+    letter-spacing: 0.4pt;
+    text-transform: uppercase;
+    color: var(--color-ink-3);
+    vertical-align: bottom;
+    padding-bottom: 3mm;
+  }
+  @top-right {
+    content: string(sezione);
+    font-family: var(--font-mono);
+    font-size: var(--text-label);
+    letter-spacing: 0.4pt;
+    text-transform: uppercase;
+    color: var(--color-accent);
+    vertical-align: bottom;
+    padding-bottom: 3mm;
+  }
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    font-family: var(--font-mono);
+    font-size: var(--text-label);
+    color: var(--color-ink-3);
+    vertical-align: top;
+    padding-top: 3mm;
+  }
+}
+
+@page :first {
+  margin: 16mm 18mm 16mm 18mm;
+  @top-left { content: none; }
+  @top-right { content: none; }
+  @bottom-right { content: none; }
+}
+
+html {
+  font-family: var(--font-text);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  color: var(--color-ink);
+  hyphens: auto;
+  orphans: 3;
+  widows: 3;
+}
+
+body { margin: 0; }
+
+h1, h2, h3 {
+  font-weight: bold;
+  font-style: normal;
+  line-height: 1.18;
+  break-after: avoid;
+  page-break-after: avoid;
+  hyphens: manual;
+}
+h2 { font-size: var(--text-h2); margin: 0 0 var(--space-sm) 0; letter-spacing: -0.2pt; }
+h3 { font-size: var(--text-h3); margin: var(--space-md) 0 var(--space-xs) 0; }
+p { margin: 0 0 var(--space-sm) 0; }
+ul, ol { margin: 0 0 var(--space-sm) 0; padding-left: 5mm; }
+li { margin-bottom: var(--space-xs); }
+a { color: var(--color-link); text-decoration: none; }
+strong { font-weight: bold; }
+code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--color-tint);
+  padding: 0 0.6mm;
+  hyphens: manual;
+}
+
+/* Source category chip: shared by the legend, timeline, event, sources and other news. */
+.categoria {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.3pt;
+  text-transform: uppercase;
+  padding: 0.2mm 1.3mm 0.1mm 1.3mm;
+  margin-right: var(--space-xs);
+  border-radius: 0.6mm;
+  white-space: nowrap;
+  vertical-align: 0.4pt;
+}
+.categoria-ufficiale { background: var(--color-cat-ufficiale-bg); color: var(--color-cat-ufficiale-ink); }
+.categoria-newsletter { background: var(--color-cat-newsletter-bg); color: var(--color-cat-newsletter-ink); }
+.categoria-video { background: var(--color-cat-video-bg); color: var(--color-cat-video-ink); }
+.categoria-paper { background: var(--color-cat-paper-bg); color: var(--color-cat-paper-ink); }
+.categoria-altro { background: var(--color-cat-altro-bg); color: var(--color-cat-altro-ink); }
+/* Category classes also sit on list items: only chips get the colour. */
+li.categoria-ufficiale, li.categoria-newsletter, li.categoria-video, li.categoria-paper,
+li.categoria-altro { background: none; color: inherit; }
+
+/* ------------------------------------------------------------------ cover */
+.copertina { break-after: page; page-break-after: always; }
+.copertina .testata {
+  font-size: var(--text-masthead);
+  font-weight: bold;
+  line-height: 1;
+  letter-spacing: -1.5pt;
+  text-transform: uppercase;
+  margin: 0;
+  padding: var(--space-lg) 0 var(--space-sm) 0;
+  border-bottom: var(--rule-strong) solid var(--color-rule-strong);
+}
+.sottotestata {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: var(--space-xs) 0;
+  border-bottom: var(--rule-hair) solid var(--color-rule-strong);
+  margin-bottom: var(--space-2xl);
+}
+.copertina h1, .copertina .settimana {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  font-weight: normal;
+  letter-spacing: 0.5pt;
+  text-transform: uppercase;
+  margin: 0;
+}
+.copertina h1 { color: var(--color-accent); font-weight: bold; }
+.copertina .settimana { string-set: settimana content(); color: var(--color-ink-2); }
+
+.numeri { border-collapse: collapse; width: 100%; margin-bottom: var(--space-2xl); }
+.numeri td {
+  vertical-align: top;
+  width: 33.3%;
+  padding: var(--space-sm) var(--space-md) 0 0;
+  border-top: var(--rule-strong) solid var(--color-rule-strong);
+}
+.numeri .numero {
+  display: block;
+  font-size: 46pt;
+  font-weight: bold;
+  line-height: 1;
+  padding-bottom: var(--space-xs);
+}
+.numeri .etichetta {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  text-transform: uppercase;
+  letter-spacing: 0.4pt;
+  color: var(--color-ink-2);
+  padding-top: var(--space-xs);
+}
+
+.sommario h2 {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  font-weight: bold;
+  letter-spacing: 0.5pt;
+  text-transform: uppercase;
+  color: var(--color-ink-2);
+  border-bottom: var(--rule-hair) solid var(--color-rule-strong);
+  padding-bottom: var(--space-xs);
+  margin-bottom: 0;
+}
+.sommario ol { list-style: none; padding: 0; margin: 0; }
+.sommario li {
+  margin: 0;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  break-inside: avoid;
+}
+.sommario a {
+  display: block;
+  color: var(--color-ink);
+  font-size: 11pt;
+  line-height: 1.3;
+  padding: var(--space-xs) 0;
+}
+.sommario a::after {
+  content: leader(" ") target-counter(attr(href), page);
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  color: var(--color-ink-3);
+}
+.sommario .n {
+  display: inline-block;
+  width: 9mm;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  color: var(--color-accent);
+}
+
+/* ------------------------------------------------------- brief and timeline */
+.pagina-breve { break-after: page; page-break-after: always; }
+.breve { margin-bottom: var(--space-lg); }
+.breve h2 { string-set: sezione content(); }
+.breve p {
+  font-size: 10.5pt;
+  line-height: 1.55;
+  column-count: 2;
+  column-gap: 8mm;
+  text-align: justify;
+  margin: 0;
+  padding-top: var(--space-sm);
+  border-top: var(--rule-hair) solid var(--color-rule-strong);
+}
+
+.timeline h2 { margin-bottom: var(--space-xs); string-set: sezione content(); }
+.legenda {
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  color: var(--color-ink-3);
+  margin-bottom: var(--space-sm);
+}
+.legenda-titolo {
+  text-transform: uppercase;
+  letter-spacing: 0.4pt;
+  margin-right: var(--space-sm);
+}
+.giorni { border-collapse: collapse; width: 100%; border-top: var(--rule-hair) solid var(--color-rule-strong); }
+.giorni tr { break-inside: avoid; page-break-inside: avoid; }
+.giorni th, .giorni td {
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  padding: var(--space-xs) 0 var(--space-sm) 0;
+  vertical-align: top;
+  text-align: left;
+}
+.giorni th { width: 34mm; font-weight: normal; padding-right: var(--space-md); }
+.giorno-settimana {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  text-transform: uppercase;
+  letter-spacing: 0.5pt;
+  color: var(--color-ink-3);
+}
+.giorno-data { display: block; font-weight: bold; font-size: 10pt; line-height: 1.3; }
+.giorno-vuoto th, .giorno-vuoto td { padding: var(--space-xs) 0; }
+.giorno-vuoto .giorno-settimana { display: inline; margin-right: var(--space-xs); }
+.giorno-vuoto .giorno-data { display: inline; font-weight: normal; color: var(--color-ink-3); }
+.giorni ul { list-style: none; margin: 0; padding: 0; }
+.giorni li { margin: 0 0 var(--space-xs) 0; break-inside: avoid; }
+.giorni li:last-child { margin-bottom: 0; }
+.titolo-tl { color: var(--color-ink); font-weight: bold; font-size: 10pt; line-height: 1.3; hyphens: manual; }
+.pagina { font-family: var(--font-mono); font-size: var(--text-label); color: var(--color-ink-3); margin-left: var(--space-xs); }
+.pagina::after { content: "p. " target-counter(attr(href), page); }
+.riga-tl { display: block; margin-top: 0.3mm; line-height: 1.4; }
+.fonti-brevi {
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  color: var(--color-ink-3);
+}
+.giorni .vuoto { color: var(--color-ink-3); font-size: var(--text-small); margin: 0; }
+
+/* ------------------------------------------------------------------ events */
+.evento { break-before: page; page-break-before: always; }
+.numero-evento {
+  string-set: sezione content();
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  font-weight: bold;
+  letter-spacing: 0.6pt;
+  text-transform: uppercase;
+  color: var(--color-accent);
+  margin: 0 0 var(--space-xs) 0;
+  break-after: avoid;
+}
+.evento h2 { margin-bottom: var(--space-sm); }
+.categorie { margin-bottom: var(--space-md); break-after: avoid; }
+.sintesi {
+  font-size: var(--text-lede);
+  line-height: 1.42;
+  color: var(--color-ink);
+  padding: var(--space-sm) 0 var(--space-md) 0;
+  border-top: var(--rule-hair) solid var(--color-rule-strong);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  margin-bottom: var(--space-md);
+  hyphens: manual;
+}
+.nota {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  color: var(--color-accent);
+}
+.corpo {
+  column-count: 2;
+  column-gap: 8mm;
+  font-size: 9.4pt;
+  line-height: 1.46;
+  hyphens: manual; /* ragged right: no hyphenation (avoids WeasyPrint lone-fragment lines) */
+}
+.sezione { break-inside: avoid; page-break-inside: avoid; padding-bottom: var(--space-md); }
+.corpo h3 { margin-top: 0; }
+.sezione h3 {
+  color: var(--color-ink);
+  border-left: 2pt solid var(--color-accent);
+  padding-left: var(--space-xs);
+}
+.sezione p, .sezione li { text-align: left; }
+.sezione ul, .sezione ol { padding-left: 4mm; }
+.sezione code { overflow-wrap: anywhere; }
+/* Fenced code blocks: kept as written, wrapped so long lines stay inside the page. */
+pre {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  line-height: 1.45;
+  background: var(--color-tint);
+  border-left: var(--rule-hair) solid var(--color-rule);
+  padding: var(--space-xs) var(--space-sm);
+  margin: 0 0 var(--space-sm) 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+pre code { font-size: 1em; background: none; padding: 0; }
+.cit-gruppo { white-space: nowrap; }
+.cit {
+  font-family: var(--font-mono);
+  font-size: 6.4pt;
+  color: var(--color-ink-3);
+  vertical-align: super;
+}
+
+.fonti {
+  margin-top: var(--space-lg);
+  border-top: var(--rule-hair) solid var(--color-rule-strong);
+}
+.fonti h3 {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  letter-spacing: 0.6pt;
+  text-transform: uppercase;
+  color: var(--color-ink-2);
+  margin: var(--space-xs) 0 var(--space-sm) 0;
+}
+.elenco-fonti {
+  list-style: none;
+  padding: 0;
+  column-count: 2;
+  column-gap: 7mm;
+  font-size: var(--text-small);
+  line-height: 1.35;
+}
+.fonte {
+  position: relative;
+  padding-left: 6mm;
+  margin-bottom: var(--space-sm);
+  break-inside: avoid;
+  page-break-inside: avoid;
+  hyphens: manual;
+}
+.fonte .num {
+  position: absolute;
+  left: 0;
+  top: 0.4pt;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  font-weight: bold;
+  color: var(--color-accent);
+}
+.fonte .titolo-fonte { display: block; }
+.fonte .titolo-fonte a { color: var(--color-ink); }
+.fonte .meta, .notizia .meta {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  color: var(--color-ink-2);
+  margin-top: var(--space-2xs);
+}
+.fonte .altra-settimana {
+  display: table;
+  margin: 0.5mm 0 0.3mm 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  color: var(--color-ink-3);
+  border: var(--rule-hair) solid var(--color-rule);
+  padding: 0 0.8mm;
+  white-space: nowrap;
+}
+.fonte .url {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 6pt;
+  color: var(--color-ink-3);
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------- other news, footer */
+.altre { break-before: page; page-break-before: always; }
+.altre h2 { string-set: sezione content(); border-bottom: var(--rule-strong) solid var(--color-rule-strong); padding-bottom: var(--space-xs); }
+.elenco-notizie {
+  list-style: none;
+  padding: 0;
+  column-count: 2;
+  column-gap: 7mm;
+  column-rule: var(--rule-hair) solid var(--color-rule);
+}
+.notizia {
+  padding-bottom: var(--space-sm);
+  margin-bottom: var(--space-sm);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.notizia .titolo-notizia { display: block; font-weight: bold; font-size: 10pt; line-height: 1.28; hyphens: manual; }
+.notizia .titolo-notizia a { color: var(--color-ink); }
+.notizia .meta { margin: var(--space-2xs) 0 var(--space-xs) 0; }
+.notizia .riassunto { display: block; font-size: var(--text-small); line-height: 1.42; text-align: justify; color: var(--color-ink-2); }
+
+.eventi-vuoti { break-before: page; page-break-before: always; color: var(--color-ink-3); }
+.piede {
+  margin-top: var(--space-xl);
+  border-top: var(--rule-strong) solid var(--color-rule-strong);
+  padding-top: var(--space-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  line-height: 1.5;
+  color: var(--color-ink-3);
+  break-inside: avoid;
+}
+.piede p { margin: 0; }

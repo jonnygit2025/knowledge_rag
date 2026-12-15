@@ -139,6 +139,13 @@ Con `claude-haiku-5-5` impostare `ANTHROPIC_THINKING=disabled` nel `.env`: senza
 
 Nel `.env`: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, `MAIL_TO` (più destinatari separati da virgola) e `RADAR_PUBLIC_URL` (es. `https://github.com/<utente>/<repo>/blob/main/radar`) per i link. Con Gmail: `smtp.gmail.com`, porta 587, verifica in due passaggi attiva e una **password per le app** come `SMTP_PASSWORD`. Ogni destinatario riceve il digest di una settimana una sola volta (`--force` per rinviarlo).
 
+**Email con il report PDF (facoltativa, spenta di default).** Con `report: {email_pdf: true}` in `config.yaml` l'email diventa un'introduzione breve in HTML (testata "Radar AI · settimana N", i tre numeri della settimana come nel PDF, in breve, elenco degli eventi con una riga ciascuno, link al digest completo) con il report PDF in allegato (`Radar-<settimana>.pdf`, generato in memoria e mai salvato). Se il PDF non si genera l'email parte comunque senza allegato: l'errore finisce nel log e nel campo "ultimo errore" dell'invio. Con `email_pdf: false` l'email resta quella di sempre. Per vedere l'email senza inviarla:
+
+```powershell
+docker compose exec worker knowledge-rag email-preview --week 2026-W50 --with-pdf
+# scrive in data/reports/: 2026-W50-email.html, 2026-W50-email.txt, Radar-2026-W50.pdf
+```
+
 ### Esecuzione automatica (Pianificatore attività di Windows)
 
 `scripts/weekly-radar.ps1` esegue in ordine: digest → commit e push della sola cartella `radar/` → email (così i link funzionano già). Log in `data/weekly-radar.log`.

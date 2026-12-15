@@ -1,6 +1,7 @@
 """Local Streamlit UI. Reruns never schedule automatic synchronization jobs."""
 
 import base64
+import hashlib
 import json
 import re
 import uuid
@@ -46,6 +47,8 @@ from knowledge_rag.models import (
 )
 from knowledge_rag.providers import Providers, month_spend
 from knowledge_rag.radar import item_counts, radar_rows
+from knowledge_rag.report import render_pdf, render_report_html, report_data
+from knowledge_rag.report_editor import annotated_report_html
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.vectors import VectorIndex
 from knowledge_rag.weekly import event_sources, week_events
@@ -125,6 +128,7 @@ def main():
             "Chat",
             "Elaborazioni",
             "Problematiche e miglioramenti",
+            "Design",
             "Configurazione",
         ],
         key="page",
@@ -160,6 +164,8 @@ def main():
             jobs_view(session, factory, cfg)
         elif page == "Problematiche e miglioramenti":
             backlog_view(cfg)
+        elif page == "Design":
+            design_view(session, cfg, factory)
         else:
             configuration(session, cfg)
 
@@ -1175,6 +1181,80 @@ def backlog_view(cfg):
                 st.divider()
                 if _item_form(f"backlog-{item['id']}", item, path, items):
                     st.rerun()
+
+
+# ---------------------------------------------------------------------------- design
+DESIGN_PDF = "design_pdf"  # (week, HTML fingerprint, PDF bytes) of the last test PDF
+
+
+@st.cache_data(ttl=600, max_entries=8, show_spinner=False)
+def _report_html(week, digest_updated_at, _factory, _cfg):
+    """The week's report HTML. Cached per week and digest version: a regenerated digest gets
+    a new entry; "Ricarica anteprima" clears the cache for newer explanations or sources."""
+    with _factory() as session:
+        return render_report_html(report_data(session, _cfg, load_config(_cfg), week))
+
+
+def design_view(session, cfg, factory):
+    st.subheader("Design")
+    (pdf_tab,) = st.tabs(["PDF"])
+    with pdf_tab:
+        _design_pdf(session, cfg, factory)
+
+
+def _design_pdf(session, cfg, factory):
+    digests = session.scalars(select(Digest).order_by(Digest.week.desc())).all()
+    if not digests:
+        st.info(
+            "Nessun digest ancora generato: il report PDF si costruisce dal digest della "
+            "settimana (docker compose exec worker knowledge-rag digest)."
+        )
+        return
+    versions = {d.week: d.updated_at for d in digests}
+    week = st.selectbox("Settimana", list(versions), format_func=week_title, key="design_week")
+    st.caption(
+        "Anteprima del report come nel PDF (pagine A4, una fascia grigia a ogni salto di "
+        "pagina). Attiva «Seleziona elemento» nella barra in basso, clicca una parte del "
+        "report (Alt+clic per il contenitore), scrivi la nota e salvala. «Copia istruzioni» "
+        "copia il testo da incollare in chat all'agente che modifica il modello del report. "
+        "Le note restano solo nell'anteprima: «Esporta note» le salva in un file JSON, "
+        "«Importa note» le riprende."
+    )
+    columns = st.columns([1, 1, 3])
+    if columns[0].button("Ricarica anteprima", key="design-reload"):
+        _report_html.clear()
+        st.session_state.pop(DESIGN_PDF, None)  # it may show the data before the reload
+    generate = columns[1].button("Genera PDF di prova", key="design-pdf", type="primary")
+    try:
+        with st.spinner("Preparo l'anteprima…"):
+            html = _report_html(week, str(versions[week]), factory, cfg)
+    except ValueError as error:
+        st.error(f"Report non disponibile per {week_title(week)}: {error}")
+        return
+    except Exception as error:  # shown to the user, the page stays usable
+        st.error(f"Anteprima non riuscita: {type(error).__name__}: {error}")
+        return
+    # The PDF is offered only while it matches the preview: same week and same HTML (a
+    # regenerated digest or newer explanations change it).
+    fingerprint = hashlib.sha256(html.encode()).hexdigest()
+    if generate:
+        try:
+            with st.spinner("Genero il PDF…"):
+                st.session_state[DESIGN_PDF] = (week, fingerprint, render_pdf(html))
+        except Exception as error:  # WeasyPrint or its system libraries
+            st.session_state.pop(DESIGN_PDF, None)
+            st.error(f"PDF non generato: {type(error).__name__}: {error}")
+    saved = st.session_state.get(DESIGN_PDF)
+    if saved and saved[:2] == (week, fingerprint):
+        columns[2].download_button(
+            "Scarica il PDF di prova",
+            saved[2],
+            file_name=f"Radar-{week}.pdf",
+            mime="application/pdf",
+            key="design-download",
+            on_click="ignore",
+        )
+    _frame(annotated_report_html(html, week), 1200)
 
 
 if __name__ == "__main__":

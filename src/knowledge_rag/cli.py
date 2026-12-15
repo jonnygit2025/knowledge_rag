@@ -33,6 +33,7 @@ from knowledge_rag.jobs import (
 from knowledge_rag.models import Job, Outbox, Video, now
 from knowledge_rag.providers import BudgetExceeded, Providers, month_spend
 from knowledge_rag.radar import enrich_pending, import_library, item_counts, radar_rows, reset_items
+from knowledge_rag.report import render_pdf, render_report_html, report_data
 from knowledge_rag.retrieval import retrieve
 from knowledge_rag.storage import withdraw_document
 from knowledge_rag.vectors import VectorIndex
@@ -479,8 +480,20 @@ def send_digest_command(
     force: bool = typer.Option(False, help="Rinvia anche a chi l'ha già ricevuto"),
 ):
     """E-mail the weekly digest (SMTP settings in .env); each recipient gets it once."""
-    result = send_digest(session_factory(), settings(), _week(week), force=force)
+    cfg = settings()
+    try:
+        config = load_config(cfg)
+    except Exception as exc:  # a broken config.yaml must not stop the Monday e-mail
+        config = None
+        typer.echo(
+            f"Attenzione: config.yaml non leggibile, invio l'email senza PDF "
+            f"({type(exc).__name__}: {exc})",
+            err=True,
+        )
+    result = send_digest(session_factory(), cfg, _week(week), force=force, config=config)
     typer.echo(f"Inviati: {result['sent']} · già inviati: {result['skipped']}")
+    if result.get("pdf_error"):
+        typer.echo(f"Attenzione: email inviata senza PDF ({result['pdf_error']})", err=True)
 
 
 @app.command()
@@ -500,6 +513,61 @@ def export_radar_command():
     with session_factory()() as session:
         export_radar(session, cfg.radar_dir)
     typer.echo(f"Radar esportato in {cfg.radar_dir}")
+
+
+@app.command()
+def report(
+    week: str = typer.Option(None, help="Settimana ISO, es. 2026-W50 (default: la precedente)"),
+    out: Path = typer.Option(
+        Path("/app/data/reports"), help="Cartella di destinazione (data/ è fuori da git)"
+    ),
+):
+    """Write the weekly report as HTML and PDF from the database (no e-mail, no paid calls)."""
+    cfg, week = settings(), _week(week)
+    with session_factory()() as session:
+        data = report_data(session, cfg, load_config(cfg), week)
+    html = render_report_html(data)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{week}.html").write_text(html, encoding="utf-8", newline="\n")
+    (out / f"{week}.pdf").write_bytes(render_pdf(html))
+    typer.echo(f"Report {week}: {out / f'{week}.html'} · {out / f'{week}.pdf'}")
+
+
+@app.command("email-preview")
+def email_preview(
+    week: str = typer.Option(None, help="Settimana ISO, es. 2026-W50 (default: la precedente)"),
+    out: Path = typer.Option(
+        Path("/app/data/reports"), help="Cartella di destinazione (data/ è fuori da git)"
+    ),
+    with_pdf: bool = typer.Option(
+        False, "--with-pdf", help="Allega il PDF anche se report.email_pdf è false"
+    ),
+):
+    """Write the digest e-mail (HTML, text, PDF attachment) to files: nothing is sent."""
+    from knowledge_rag.report_email import compose, report_settings
+
+    cfg, week = settings(), _week(week)
+    config = load_config(cfg)
+    attach = with_pdf or report_settings(config)["email_pdf"]
+    with session_factory()() as session:
+        mail = compose(session, cfg, config, week, with_pdf=attach)
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for suffix, content in (("email.html", mail["html"]), ("email.txt", mail["text"])):
+        path = out / f"{week}-{suffix}"
+        path.write_text(content, encoding="utf-8", newline="\n")
+        written.append(path)
+    for filename, data, _ in mail["attachments"]:
+        path = out / filename
+        path.write_bytes(data)
+        written.append(path)
+    typer.echo(f"Oggetto: {mail['subject']}")
+    for path in written:
+        typer.echo(f"File: {path} ({path.stat().st_size} byte)")
+    if mail["pages"]:
+        typer.echo(f"PDF allegato: {mail['pages']} pagine")
+    if mail["pdf_error"]:
+        typer.echo(f"PDF non generato: {mail['pdf_error']}", err=True)
 
 
 @app.command("transcriber")
