@@ -226,3 +226,6 @@ config.yaml
 *.dump
 qdrant_storage/
 postgres_data/
+
+# Note locali degli agenti (passaggi, obiettivi): mai nei commit
+.agents/

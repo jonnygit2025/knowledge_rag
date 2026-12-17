@@ -718,6 +718,23 @@ def _node_panel(session, cfg, name):
             )
 
 
+def _nothing_in_graph(result):
+    """The honest empty answer of the graph, with how much it has read."""
+    covered = result["copertura"]
+    kinds = ", ".join(f"{kind}: {n}" for kind, n in covered["per_tipo_fonte"].items())
+    st.info(
+        f"**{result['messaggio']}** Il grafo copre per ora {covered['documenti_estratti']} "
+        f"documenti estratti su {covered['documenti_fonti_ufficiali']} delle fonti ufficiali"
+        + (f" ({kinds})" if kinds else "")
+        + ". L'argomento può comunque essere nelle altre fonti: prova nella Chat."
+    )
+    if result.get("forse_cercavi"):
+        st.caption(
+            "Nomi simili ma poco pertinenti (non sono una risposta): "
+            + ", ".join(_md(n) for n in result["forse_cercavi"])
+        )
+
+
 def graph_view(session, cfg, factory):
     st.subheader("Grafo della conoscenza")
     st.caption(
@@ -782,8 +799,11 @@ def graph_view(session, cfg, factory):
                 ]
             except Exception:
                 st.caption("Ricerca semantica non disponibile: uso le parole della domanda.")
-            result = kg.related(session, question, chunks)
-            if not result["argomenti"] and not result["consigli"]:
+            config = kg.with_alias_file(load_config(cfg), cfg)
+            result = kg.related(session, question, chunks, config=config)
+            if not result["pertinente"]:
+                _nothing_in_graph(result)
+            elif not result["argomenti"] and not result["consigli"]:
                 st.write("Nessun collegamento trovato nel grafo.")
             if result["argomenti"]:
                 st.markdown("**Argomenti collegati**")
@@ -823,15 +843,32 @@ def graph_view(session, cfg, factory):
             [None, *kg.graph_settings(load_config(cfg))["areas"]],
             format_func=lambda a: a or "Tutte",
         )
-        items = kg.advice_list(session, text or None, area)
-        st.caption(f"{len(items)} consigli")
-        _advice(items)
+        config = kg.with_alias_file(load_config(cfg), cfg)
+        result = kg.advice_answer(session, text or None, area, config=config)
+        if not result["pertinente"]:
+            _nothing_in_graph(result)
+        elif result.get("altre_aree"):
+            st.info(
+                f"{result['messaggio']} Aree: "
+                + ", ".join(_md(a) for a in result["altre_aree"])
+                + "."
+            )
+        else:
+            st.caption(f"{len(result['consigli'])} consigli")
+            _advice(result["consigli"])
     with tabs[3]:
+        smallest = kg.graph_settings(load_config(cfg))["min_area_size"]
         st.caption(
-            "Aree trovate sui collegamenti (Louvain) e battezzate dal modello. Ricalcolo: "
-            "`knowledge-rag graph aree --ricalcola`."
+            "Aree trovate sui collegamenti (Louvain) e battezzate dal modello, che poi riunisce "
+            "in una sola area i gruppi sullo stesso tema specifico (mai oltre la taglia del "
+            "gruppo più grande); i gruppi con "
+            f"meno di {smallest} nodi non diventano aree (i loro nodi restano senza area). "
+            "Ricalcolo: `knowledge-rag graph aree --ricalcola`."
         )
-        for area in kg.areas(session):
+        found_areas = kg.areas(session)
+        if not found_areas:
+            st.info("Nessuna area trovata: ricalcolale con `knowledge-rag graph aree --ricalcola`.")
+        for area in found_areas:
             with st.expander(f"{area['area']} · {area['nodi']} nodi · {area['consigli']} consigli"):
                 st.write(area["descrizione"])
                 st.caption("Principali: " + ", ".join(area["principali"]))

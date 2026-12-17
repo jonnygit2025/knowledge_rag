@@ -95,13 +95,21 @@ def build_server(factory, cfg, index, config=None, host="127.0.0.1", port=8765):
     def graph_related(question: str, limit: int = 12) -> dict:
         """What the knowledge graph has on a problem or implementation: related topics,
         practical advice (with source link and minute of the video, and the quote) and the
-        videos/pages to look at. Start here."""
+        videos/pages to look at. Start here. When nothing in the graph is pertinent to the
+        words of the question, "pertinente" is false, the lists are empty and "copertura"
+        says how many documents the graph has read: then use search on all the sources."""
         with factory() as session:
             try:
                 chunks = [uuid.UUID(c["chunk_id"]) for c in passages(session, question, 15)]
             except Exception:  # no index or embeddings: the words of the question only
                 chunks = []
-            return kg.related(session, question, chunks, limit=max(1, min(limit, 30)))
+            return kg.related(
+                session,
+                question,
+                chunks,
+                limit=max(1, min(limit, 30)),
+                config=kg.with_alias_file(config, cfg),
+            )
 
     @server.tool()
     def graph_node(name: str) -> dict:
@@ -113,11 +121,19 @@ def build_server(factory, cfg, index, config=None, host="127.0.0.1", port=8765):
             }
 
     @server.tool()
-    def graph_advice(text: str = "", area: str = "", limit: int = 20) -> list[dict]:
+    def graph_advice(text: str = "", area: str = "", limit: int = 20) -> dict:
         """Practical advice extracted from the sources (how to do something), with quote and
-        minute. Filter by a word of the text and/or by declared area."""
+        minute, in "consigli". Filter by the words of a text and/or by declared area. When
+        nothing is pertinent to the text, "pertinente" is false and "copertura" says how much
+        the graph has read."""
         with factory() as session:
-            return kg.advice_list(session, text or None, area or None, limit=max(1, min(limit, 60)))
+            return kg.advice_answer(
+                session,
+                text or None,
+                area or None,
+                limit=max(1, min(limit, 60)),
+                config=kg.with_alias_file(config, cfg),
+            )
 
     @server.tool()
     def graph_path(start: str, end: str) -> dict:
@@ -127,7 +143,8 @@ def build_server(factory, cfg, index, config=None, host="127.0.0.1", port=8765):
 
     @server.tool()
     def graph_areas() -> list[dict]:
-        """The areas of the graph: name, description, main topics, number of advice."""
+        """The areas of the graph: name, description, main topics, number of advice. Small
+        groups of nodes are no area: their nodes have "area_trovata" null."""
         with factory() as session:
             return kg.areas(session)
 

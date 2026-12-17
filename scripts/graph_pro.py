@@ -2,7 +2,7 @@
 
 Usage (on the PC, outside Docker, from the project folder):
 
-    docker compose exec worker knowledge-rag graph pro-export --all --limit 20
+    docker compose exec worker knowledge-rag graph pro-export --all --tipo video --limit 50
     python scripts/graph_pro.py                 # reads data/graph_pro/tasks, writes results/
     docker compose exec worker knowledge-rag graph pro-import
 
@@ -30,15 +30,31 @@ def run_one(task_path, results, model, effort, timeout):
     if not claude:
         return task_path.name, "errore", "comando claude non trovato"
     command = [
-        claude, "-p", "--model", model, "--effort", effort, "--output-format", "json",
-        "--tools", "", "--no-session-persistence", "--disable-slash-commands",
-        "--system-prompt", "Sei un estrattore di grafi di conoscenza. Rispondi solo con JSON valido.",
+        claude,
+        "-p",
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--system-prompt",
+        "Sei un estrattore di grafi di conoscenza. Rispondi solo con JSON valido.",
     ]
     try:
         # A neutral folder: no CLAUDE.md or project settings reach the extraction.
         done = subprocess.run(
-            command, input=task["prompt"], capture_output=True, text=True, encoding="utf-8",
-            timeout=timeout, cwd=tempfile.gettempdir(),
+            command,
+            input=task["prompt"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+            cwd=tempfile.gettempdir(),
         )
     except subprocess.TimeoutExpired:
         return task_path.name, "errore", "timeout"
@@ -46,19 +62,40 @@ def run_one(task_path, results, model, effort, timeout):
         answer = json.loads(done.stdout)
     except ValueError:
         text = (done.stdout + done.stderr)[:300]
-        return task_path.name, "limite" if any(w in text.lower() for w in LIMIT_WORDS) else "errore", text
+        return (
+            task_path.name,
+            "limite" if any(w in text.lower() for w in LIMIT_WORDS) else "errore",
+            text,
+        )
     if answer.get("is_error") or not answer.get("result"):
         text = str(answer.get("result") or answer.get("api_error_status") or answer)[:300]
-        return task_path.name, "limite" if any(w in text.lower() for w in LIMIT_WORDS) else "errore", text
+        return (
+            task_path.name,
+            "limite" if any(w in text.lower() for w in LIMIT_WORDS) else "errore",
+            text,
+        )
     (results / task_path.name).write_text(
-        json.dumps({"text": answer["result"], "model": model, "title": task["title"]}, ensure_ascii=False),
+        json.dumps(
+            {
+                "text": answer["result"],
+                "model": model,
+                "title": task["title"],
+                # What the window cost on the plan, to size the next blocks.
+                "usage": answer.get("usage"),
+                "cost_usd": answer.get("total_cost_usd"),
+                "seconds": round(answer.get("duration_ms", 0) / 1000),
+            },
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     return task_path.name, "ok", ""
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
     parser.add_argument("--dir", default="data/graph_pro")
     parser.add_argument("--model", default="sonnet")
     parser.add_argument("--effort", default="high")
@@ -92,7 +129,10 @@ def main():
                 continue
             counts[outcome[1]] += 1
             extra = f" - {outcome[2]}" if outcome[2] else ""
-            print(f"[{counts['ok'] + counts['errore'] + counts['limite']}/{len(todo)}] {outcome[0]}: {outcome[1]}{extra}", flush=True)
+            print(
+                f"[{counts['ok'] + counts['errore'] + counts['limite']}/{len(todo)}] {outcome[0]}: {outcome[1]}{extra}",
+                flush=True,
+            )
     print(f"Finito in {time.time() - started:.0f}s: {counts}")
     if counts["limite"]:
         print("Limite del piano raggiunto: rilancia più tardi, riparte da dove si era fermato.")

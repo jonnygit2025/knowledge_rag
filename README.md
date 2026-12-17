@@ -316,6 +316,7 @@ in `graph.areas` e quelle trovate sui collegamenti (Louvain), battezzate dal mod
 docker compose exec worker knowledge-rag graph build --youtube <link> --dry-run   # stima
 docker compose exec worker knowledge-rag graph build --youtube <link>             # estrae (Haiku)
 docker compose exec worker knowledge-rag graph build --all --limit 50            # fonti ufficiali
+docker compose exec worker knowledge-rag graph build --all --tipo video --max-chars 60000 --paralleli 4 --dry-run
 docker compose exec worker knowledge-rag graph cerca "come dare memoria a Claude Code"
 docker compose exec worker knowledge-rag graph nodo Graphify
 docker compose exec worker knowledge-rag graph consigli --testo obsidian
@@ -324,8 +325,80 @@ docker compose exec worker knowledge-rag graph aree [--ricalcola]
 docker compose exec worker knowledge-rag graph stato
 ```
 
+`graph aree --ricalcola` rifà le aree trovate e le fa battezzare dal modello. Diventano aree
+solo i gruppi con almeno `graph.min_area_size` nodi (predefinito 12): i nodi dei gruppi più
+piccoli e quelli senza collegamenti restano senza area (`area_trovata` nullo, grigi nella
+mappa) e non costano chiamate. Il battesimo ha due fasi:
+
+1. il modello battezza ogni gruppo da solo (una chiamata per gruppo), con un titolo specifico
+   che nomina i prodotti o i temi che lo distinguono, non uno generico come "Agenti AI";
+2. una sola chiamata riceve l'elenco dei gruppi battezzati (titolo, nodi, 8 nodi principali) e
+   indica i gruppi doppi, che parlano della stessa cosa specifica (due gruppi di strumenti OCR
+   poco collegati tra loro), non modelli di aziende diverse, prodotti diversi della stessa
+   azienda o gruppi che hanno in comune solo parole larghe (agenti, AI, Google, AWS). Per
+   ogni insieme il modello scrive anche il tema comune.
+
+Il modello della fase 2 è `graph.area_join_model` (predefinito: quello del grafo, cioè
+`LLM_MODEL`). Serve un modello capace: sul grafo completo `claude-haiku-5-5` unisce troppo
+(Gemini con Claude, Mistral con OpenAI), `claude-sonnet-5-5` ha unito solo i due gruppi OCR,
+per circa 2 centesimi a ricalcolo. Questa chiamata non manda `ANTHROPIC_THINKING` (Sonnet 5.5
+rifiuta `disabled`) e accetta una spiegazione prima o dopo il JSON.
+
+I gruppi indicati diventano una sola area, con i nodi uniti e titolo e riassunto del più
+grande. Un'area unita non supera mai la taglia del gruppo più grande trovato da Louvain: si
+parte dal gruppo più grande e si aggiungono gli altri finché ci stanno, quelli che non ci
+stanno restano aree a sé. Se due aree hanno ancora lo stesso titolo (a meno di maiuscole,
+accenti, spazi e punteggiatura) non vengono unite: la seconda prende anche il nome del suo nodo
+principale. Senza modello, o con una risposta non valida, nessun gruppo viene unito. Costo: una
+chiamata per gruppo più una. `graph.resolution` (predefinito 1.0) regola quanto sono fini le
+aree. A parità di grafo il risultato è sempre lo stesso (le risposte già avute vengono dalla
+cache; quelle non valide no, e vengono richieste al ricalcolo dopo); quando il grafo cresce le
+aree possono cambiare anche molto.
+
 L'output è JSON: Claude Code può usarlo direttamente da terminale. Un documento già estratto non
-viene ripagato (salvo `--force`); se ne esce una nuova versione si rifà. I documenti ritirati
+viene ripagato (salvo `--force`); se ne esce una nuova versione si rifà.
+
+`graph build` va nello stesso ordine di `graph pro-export` (prima i video, poi blog e pagine, per
+ultima la biblioteca; i più nuovi prima) e ha gli stessi filtri, misurati allo stesso modo:
+
+- `--tipo video|blog|pagina|biblioteca` (ripetibile): solo quei tipi di fonte;
+- `--min-chars N` / `--max-chars N` (0 = nessun limite): salta i documenti più piccoli o più
+  grandi;
+- `--limit N`: al massimo N documenti da estrarre. Già estratti, vuoti, troppo grandi o troppo
+  piccoli non contano, quindi il giro dopo riparte da dove si era fermato;
+- `--dry-run`: con gli stessi filtri e lo stesso `--limit` dice documenti, finestre (= chiamate
+  al modello), caratteri, token circa, quanti per tipo, quanti già estratti e l'elenco dei
+  saltati con titolo e caratteri. Non chiama il modello;
+- `--paralleli N` (da 1 a 10, predefinito 1): chiede al modello N documenti alla volta; il
+  salvataggio nel grafo resta uno alla volta. Più paralleli significa più richieste al minuto:
+  con un account API dai limiti bassi arrivano errori 429, che il giro ritenta da solo (sotto).
+
+Un errore su un documento (anche mentre se ne preparano le finestre) non ferma gli altri. Il giro
+smette invece di mandare documenti nuovi, e chiude e salva quelli già in corso, quando:
+
+- si arriva al tetto di spesa (`tetto_raggiunto`, documenti in `fermati_dal_tetto`);
+- il provider rifiuta la richiesta stessa con HTTP 400, 401, 403 o 404 (chiave, modello o
+  parametro sbagliati): ogni altro documento fallirebbe allo stesso modo (`fermato_per_errori`).
+  Una richiesta rifiutata così non è elaborata né pagata: non resta bloccata (costo 0) e al giro
+  dopo, sistemata la configurazione, viene rimandata;
+- arrivano 5 errori di fila (`fermato_per_errori`). Non contano, e non azzerano il conto, le
+  risposte non JSON e le chiamate già fallite o rimaste in sospeso in un giro precedente, che
+  riguardano un solo documento;
+- arrivano 10 risposte non valide (non JSON) senza nessun documento salvato in mezzo
+  (`fermato_per_errori`): un modello che non risponde mai nel formato pagherebbe una chiamata
+  per documento senza salvare nulla. Gli altri errori non contano e non azzerano il conto.
+
+I documenti non mandati non sono errori: il giro dopo riparte da loro. Una finestra respinta con
+429, 529 o un errore 5xx (non elaborata e non pagata) viene rimandata fino a 3 volte, dopo 15,
+45 e 90 secondi; le finestre già risposte dello stesso documento non si richiedono. Se fallisce
+anche l'ultimo tentativo il documento finisce negli errori e si riprova da solo al giro dopo.
+
+Alla fine stampa un riepilogo JSON: documenti estratti, errori (con titolo e motivo), saltati,
+spesa del giro in euro (`spesa_eur`: le chiamate del grafo prenotate durante il giro, comprese
+quelle pagate ma da rifare; non le altre spese del worker, anche a cavallo di inizio mese) e, se
+qualcosa è entrato nel grafo, le aree ricalcolate con la loro spesa (`spesa_aree_eur`). Un
+documento finito in timeout di lettura resta bloccato (la chiamata potrebbe essere stata pagata)
+finché non si controlla `provider_calls`. I documenti ritirati
 dall'Archivio spariscono dal grafo. La pagina **Grafo** dell'app mostra la stessa cosa: mappa
 interattiva, ricerca per problema, scheda del nodo, consigli, aree, percorso tra due nodi.
 

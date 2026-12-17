@@ -154,7 +154,35 @@ graph:
   signal_feeds: ["TLDR AI", "AlphaSignal", "Medium — Artificial Intelligence"]
   ignore: ["alphasignal", "tldr", "tldr ai", "medium", "newsletter"]
   window_chars: 14000       # testo per chiamata al modello
-  resolution: 1.0           # aree trovate: più alto = più aree, più piccole
+  # Aree trovate (Louvain sui collegamenti): più alto = più aree, più piccole. Verificato sul
+  # grafo completo: con 1.0 temi diversi (Second Brain, Claude Code, ChatGPT, LightRAG, vLLM)
+  # restano in aree separate; sotto 0.9 l'area di Claude Code li inghiotte (1500-2000 nodi).
+  # Due gruppi sullo stesso tema ma poco collegati (due di strumenti OCR) li riunisce il
+  # modello dopo averli battezzati, con un confronto unico di tutti i gruppi; un'area unita
+  # non supera mai la taglia del gruppo più grande.
+  resolution: 1.0
+  # Modello del confronto tra i gruppi (fase 2 del battesimo delle aree): null = quello del
+  # grafo (graph.model, se manca LLM_MODEL). Serve un modello capace: sul grafo completo
+  # claude-haiku-5-5 tende a unire troppo (11 unioni, quasi tutte sbagliate: Gemini con
+  # Claude, Mistral con OpenAI), claude-sonnet-5-5 ha unito solo i due gruppi OCR, per circa
+  # 2 centesimi a ricalcolo. La chiamata non manda ANTHROPIC_THINKING (Sonnet lo rifiuta
+  # quando vale "disabled").
+  area_join_model: null     # es. claude-sonnet-5-5
+  # Taglia minima di un'area trovata: i gruppi più piccoli non diventano aree (i loro nodi
+  # restano "senza area") e il modello non li battezza. Sotto 12 nodi quasi tutti i gruppi
+  # vengono da un solo documento: sono un paper, non un tema. 1 = ogni gruppo è un'area.
+  min_area_size: 12
+  # Pertinenza minima (0-1) perché un nodo sia una risposta di graph cerca / consigli, pagina
+  # Grafo e MCP. Contano solo parole intere (maiuscole e accenti esclusi; "Canva" non trova
+  # "Canvas"): 1 se il nome o un alias del nodo è intero nella domanda; altrimenti
+  # 0.5 + 0.45 x la quota di parole della domanda presenti nel nome/alias, oppure 0.8 x la
+  # quota presente in descrizione o citazioni. Parole generiche (app, code, skills, modelli,
+  # agenti...) contano metà e da sole non bastano: un nome fatto solo di queste ("App") vale 1
+  # solo se la domanda non ha altre parole specifiche, altrimenti 0.5 ("design di una app
+  # mobile"). Solo le corrispondenze forti (da 0.75 con la soglia 0.5) portano anche i nodi
+  # vicini e i loro consigli.
+  # Sotto soglia: "Nulla nel grafo su questo argomento" con la copertura del grafo.
+  min_score: 0.5
 
 pricing: {}
 

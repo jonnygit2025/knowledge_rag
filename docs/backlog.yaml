@@ -633,11 +633,11 @@ voci:
 - id: B-029
   titolo: Estendere il grafo a tutte le fonti ufficiali
   tipo: step
-  stato: aperto
+  stato: chiuso
   priorita: alta
   difficolta: media
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-15
+  data_chiusura: 2026-12-17
   descrizione: |-
     Oggi il grafo contiene solo gli 8 video aggiunti a mano. Le fonti da leggere: 596 documenti
     (video dei canali, blog e feed ufficiali, pagine, biblioteca), circa 16,6 milioni di caratteri
@@ -653,7 +653,29 @@ voci:
        molte parlano dello stesso tema; ritoccare `graph.areas` e `graph.resolution`.
     4. Circa un'entità su quattro viene scartata perché il nome non compare nel testo: capire se
        è il modello che lo traduce o lo corregge e, se serve, cambiare il prompt.
-  note: ''
+  note: |-
+    Chiusa il 17/12. Grafo: 744 documenti estratti, 10.254 nodi, 13.811 collegamenti,
+    3.206 consigli, 62 aree. Fuori: 14 libri oltre 300.000 caratteri e i testi sotto 500
+    caratteri (`graph build --all --min-chars 500 --max-chars 300000 --dry-run` li elenca).
+    Decisione dell'utente del 16/12: 96 documenti con Sonnet del piano Pro (regge circa 45-50
+    finestre ogni 5 ore), tutto il resto con Haiku via API. Spesa circa 2,5 EUR, mese a 3,3 EUR.
+    Fatto:
+    - Prompt con il campo "written"; nodi con nome proprio solo se nominati nel documento:
+      è il motivo dell'entità scartata su quattro. Esclusi i documenti demo.
+    - `graph build` con gli stessi filtri e lo stesso ordine di pro-export (--tipo, --min-chars,
+      --max-chars, --limit che conta solo i documenti da fare), --dry-run filtrato, --paralleli,
+      riepilogo con la spesa del giro. Le risposte non JSON vengono richieste di nuovo, i 429
+      ritentati; si ferma su HTTP 400/401/403/404, 5 errori o 10 risposte non valide di fila.
+      max_output_tokens 8000: con 4000 una risposta su dieci era troncata.
+    - Doppioni: 82 unioni con `graph unisci` (alias in data/graph_aliases.yaml). Backup delle
+      tabelle kg_* prima delle unioni: data/backup_grafo/kg_20261216.dump.
+    - Aree: i gruppi sotto 12 nodi non diventano aree (graph.min_area_size), Louvain in ordine
+      fisso. Haiku battezza ogni gruppo con un titolo specifico; una chiamata Sonnet
+      (graph.area_join_model) unisce i gruppi doppi, mai oltre il gruppo più grande. Ricalcolo
+      da 20 minuti a meno di 2, senza transazioni aperte durante le chiamate.
+    Restano: 15 unioni dubbie in data/graph_unioni_dubbi.tsv da decidere; coppie di aree al
+    limite (tre famiglie di modelli vision-language, due aree di confronto tra modelli di
+    frontiera); le aree cambiano un po' a ogni lotto di documenti nuovi.
 - id: B-030
   titolo: Estrazione del grafo automatica per i documenti nuovi
   tipo: miglioramento
@@ -803,11 +825,11 @@ voci:
 - id: B-037
   titolo: Il grafo risponde anche quando non conosce l'argomento
   tipo: problema
-  stato: aperto
+  stato: chiuso
   priorita: media
   difficolta: bassa
-  data_inizio:
-  data_chiusura:
+  data_inizio: 2026-12-15
+  data_chiusura: 2026-12-17
   descrizione: |-
     Il grafo copre 8 documenti su 1387 (tutti su second brain, Obsidian, LangChain), ma
     `graph cerca` restituisce sempre qualcosa: cercando "Canva" esce "Obsidian Canvas", e 8
@@ -816,7 +838,18 @@ voci:
     Cosa fare: soglia di pertinenza sotto la quale rispondere "nulla nel grafo su questo
     argomento", indicando quanti documenti sono coperti; vale anche per lo strumento MCP.
     Collegato a B-029.
-  note: Emerso dalla ricerca sugli strumenti di design del 14/12.
+  note: |-
+    Emerso dalla ricerca sugli strumenti di design del 14/12.
+    Chiusa il 17/12. La pertinenza conta solo parole intere, senza maiuscole né accenti: nome o
+    alias 1.0, nome parziale 0.5 + 0.45 × quota, descrizione o citazioni 0.8 × quota. I nomi
+    fatti solo di parole generiche ("App", "Code") valgono al massimo 0.5 e non portano vicini
+    né consigli. Sotto graph.min_score (0.5) `graph cerca`, la pagina Grafo e lo strumento
+    MCP rispondono "Nulla nel grafo su questo argomento" e mostrano la copertura per tipo di
+    fonte; "forse cercavi" (Canva → Canvas) non è mai una risposta. Provato sul grafo completo:
+    "ricetta della carbonara" e "fotosintesi delle piante" non trovano nulla; memoria di Claude
+    Code, OCR dei PDF e record linkage trovano nodi pertinenti.
+    Lo strumento MCP graph_advice e `graph consigli` ora restituiscono un oggetto (pertinente,
+    messaggio o consigli) invece di una lista.
 - id: B-038
   titolo: Ricerca nelle fonti senza costo (ask senza LLM)
   tipo: miglioramento

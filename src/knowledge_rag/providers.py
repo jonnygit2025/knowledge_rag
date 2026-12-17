@@ -20,6 +20,10 @@ from knowledge_rag.processing import fingerprint
 
 # Statuses where the provider did not process (and does not bill) the request.
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+# Refusals of the request itself (bad parameter, key, permission, model): every request of
+# the same kind fails the same way until the configuration is fixed. Not processed nor billed
+# either: the call is released (see _billable), but the error is not retried by itself.
+REQUEST_ERROR_STATUS = {400, 401, 403, 404}
 ANTHROPIC_VERSION = "2023-06-01"
 # Automatic new attempts after an answer failed validation; then the request needs review.
 MAX_INVALID_RETRIES = 2
@@ -33,8 +37,25 @@ class RetryableProviderError(RuntimeError):
     pass
 
 
+class ProviderHTTPError(RuntimeError):
+    """The provider answered with a non-retryable HTTP error status (`status_code`)."""
+
+    def __init__(self, status_code, message):
+        super().__init__(message)
+        self.status_code = status_code
+
+    @property
+    def request_error(self):
+        """The request or the configuration is wrong (see REQUEST_ERROR_STATUS)."""
+        return self.status_code in REQUEST_ERROR_STATUS
+
+
 class ProviderCallFailed(RuntimeError):
     """The same request failed before (uncertain outcome or always invalid): review it first."""
+
+
+class ProviderCallUncertain(RuntimeError):
+    """The same request is still "reserved" (in flight elsewhere, or a run was killed)."""
 
 
 def demo_vector(text_value: str) -> list[float]:
@@ -62,6 +83,18 @@ def month_spend(session):
     )
 
 
+def spend_since(session, start, purpose=None):
+    """Cost of the calls reserved since `start` (any state: done, invalid, failed, ...),
+    only those of `purpose` if given. A "retryable" call sent again gets a new created_at at
+    reservation, so it counts for the run that sent it again."""
+    query = select(func.coalesce(func.sum(ProviderCall.cost_eur), 0.0)).where(
+        ProviderCall.created_at >= start
+    )
+    if purpose is not None:
+        query = query.where(ProviderCall.purpose == purpose)
+    return float(session.scalar(query) or 0.0)
+
+
 class Providers:
     def __init__(self, cfg, factory, client=None, prices=None):
         self.cfg, self.factory = cfg, factory
@@ -85,7 +118,9 @@ class Providers:
             if previous and previous.state == "done":
                 return previous.result
             if previous and previous.state == "reserved":
-                raise RuntimeError("Provider request has uncertain outcome; inspect provider_calls")
+                raise ProviderCallUncertain(
+                    "Provider request has uncertain outcome; inspect provider_calls"
+                )
             if previous and previous.state == "failed":
                 raise ProviderCallFailed(
                     "Previous provider call failed; review before explicit retry"
@@ -186,6 +221,16 @@ class Providers:
             # Not processed by the provider: release the estimate and allow a later attempt.
             self._settle(key, "retryable", cost=0.0)
             raise
+        except ProviderHTTPError as exc:
+            if exc.request_error:
+                # The request itself was refused (400/401/403/404): not processed, not billed.
+                # Released like a retryable one; the error goes up as is, so the caller can
+                # stop, and the request is sent again once the configuration is fixed.
+                self._settle(key, "retryable", cost=0.0)
+            else:
+                # Outcome may be uncertain: keep the estimate charged, require review.
+                self._settle(key, "failed")
+            raise
         except Exception:
             # Outcome may be uncertain: keep the estimate charged and require explicit review.
             self._settle(key, "failed")
@@ -204,7 +249,10 @@ class Providers:
                 raise RetryableProviderError(f"Provider HTTP {response.status_code}")
             if response.status_code >= 400:
                 # Do not echo request headers (they contain the API key).
-                raise RuntimeError(f"Provider HTTP {response.status_code}: {response.text[:300]}")
+                raise ProviderHTTPError(
+                    response.status_code,
+                    f"Provider HTTP {response.status_code}: {response.text[:300]}",
+                )
             return response.json()
         finally:
             if self.client is None:
@@ -257,7 +305,11 @@ class Providers:
         )
 
     # ------------------------------------------------------------- Anthropic (billed)
-    def anthropic(self, model, system, user, max_tokens=800, purpose=None, validate=None):
+    def anthropic(
+        self, model, system, user, max_tokens=800, purpose=None, validate=None, thinking=None
+    ):
+        """`thinking`: None uses ANTHROPIC_THINKING; "" sends no `thinking` field (the model
+        default, for models that reject "disabled"); "adaptive"/"disabled" are sent as is."""
         key = self.cfg.anthropic_api_key.get_secret_value()
         if not key:
             raise ValueError("Configure ANTHROPIC_API_KEY to use the Anthropic provider")
@@ -270,8 +322,9 @@ class Providers:
         }
         # Optional controls; omitted by default so every model accepts the request.
         # Haiku 5.5 accepts {"type": "disabled"} at effort high or below; Opus 5.5 rejects it.
-        if self.cfg.anthropic_thinking:
-            payload["thinking"] = {"type": self.cfg.anthropic_thinking}
+        thinking = self.cfg.anthropic_thinking if thinking is None else thinking
+        if thinking:
+            payload["thinking"] = {"type": thinking}
         if self.cfg.anthropic_effort:
             payload["output_config"] = {"effort": self.cfg.anthropic_effort}
         estimate = (
@@ -322,11 +375,16 @@ class Providers:
             self.cfg.llm_model
         )
 
-    def complete(self, system, user, max_tokens=800, purpose=None, model=None, validate=None):
-        """Model text. `validate(text)` raising EnrichmentError: a re-run asks again."""
+    def complete(
+        self, system, user, max_tokens=800, purpose=None, model=None, validate=None, thinking=None
+    ):
+        """Model text. `validate(text)` raising EnrichmentError: a re-run asks again.
+        `thinking` is for Anthropic only (see `anthropic`); openai-compatible ignores it."""
         model = model or self.cfg.llm_model
         if self.cfg.llm_provider == "anthropic":
-            return self.anthropic(model, system, user, max_tokens, purpose, validate)
+            return self.anthropic(
+                model, system, user, max_tokens, purpose, validate, thinking=thinking
+            )
         if self.cfg.llm_provider == "openai-compatible":
 
             def text_of(result):

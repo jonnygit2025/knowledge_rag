@@ -31,7 +31,7 @@ from knowledge_rag.jobs import (
     worker,
 )
 from knowledge_rag.models import Job, Outbox, Video, now
-from knowledge_rag.providers import BudgetExceeded, Providers, month_spend
+from knowledge_rag.providers import Providers, month_spend, spend_since
 from knowledge_rag.radar import enrich_pending, import_library, item_counts, radar_rows, reset_items
 from knowledge_rag.report import render_pdf, render_report_html, report_data
 from knowledge_rag.retrieval import retrieve
@@ -109,27 +109,75 @@ def graph_build(
     youtube: list[str] = typer.Option(None, help="Link o ID di video YouTube"),
     document: list[str] = typer.Option(None, help="document_id"),
     all_sources: bool = typer.Option(False, "--all", help="Tutte le fonti ufficiali"),
-    limit: int = typer.Option(0, help="Al massimo N documenti (0 = nessun limite)"),
+    tipo: list[str] = typer.Option(
+        None, help="Solo questo tipo di fonte: video, blog, pagina, biblioteca (ripetibile)"
+    ),
+    limit: int = typer.Option(
+        0, help="Al massimo N documenti da estrarre (già estratti e saltati non contano)"
+    ),
+    max_chars: int = typer.Option(0, help="Salta i documenti con più caratteri (0 = nessuno)"),
+    min_chars: int = typer.Option(0, help="Salta i documenti con meno caratteri (0 = nessuno)"),
     force: bool = typer.Option(False, help="Rifà anche i documenti già estratti"),
     dry_run: bool = typer.Option(
-        False, help="Stima caratteri e chiamate, senza chiamare il modello"
+        False, help="Stima documenti, chiamate e caratteri con gli stessi filtri, senza modello"
+    ),
+    paralleli: int = typer.Option(
+        1, min=1, max=10, help="Documenti chiesti al modello in parallelo (1 = uno alla volta)"
     ),
     areas: bool = typer.Option(True, help="Ricalcola le aree alla fine"),
 ):
-    """Extract entities, relations and advice (with quotes) from the official sources."""
+    """Extract entities, relations and advice (with quotes) from the official sources.
+
+    Same order and filters as pro-export: videos, then blogs and pages, the library last; the
+    newest first in each kind."""
+    from knowledge_rag.kgraph import build_graph, compute_areas, estimate_build
+
+    cfg, factory, config, ids = _scope(youtube, document, all_sources, tipo)
+    filters = {"force": force, "limit": limit, "max_chars": max_chars, "min_chars": min_chars}
+    if dry_run:
+        _echo_json(estimate_build(factory, config, ids, **filters))
+        return
+    providers = Providers(cfg, factory)
+    if not providers.llm_enabled:
+        raise typer.BadParameter("Serve un LLM configurato (LLM_PROVIDER, LLM_MODEL)")
+
+    def report(value):
+        if isinstance(value, str):
+            typer.echo(value)
+        else:
+            _echo_json(value)
+
+    result = build_graph(
+        factory, providers, config, ids, workers=paralleli, report=report, **filters
+    )
+    # The areas change only when something new entered the graph.
+    if areas and result["documenti_estratti"]:
+        # The area names are "graph" calls too: measured from here, after the extraction.
+        started = now()
+        result["aree_trovate"] = compute_areas(factory, providers, config)
+        with factory() as session:
+            result["spesa_aree_eur"] = round(spend_since(session, started, "graph"), 6)
+    _echo_json(result)
+
+
+def _scope(youtube, document, all_sources, kinds=None):
+    """Documents of the graph scope in the export order (videos, blogs, pages, library)."""
     from knowledge_rag.ingestion.youtube import parse_video_id
     from knowledge_rag.kgraph import (
-        compute_areas,
-        estimate,
-        extract_document,
+        SOURCE_KINDS,
+        export_order,
         graph_settings,
         scope_documents,
+        with_alias_file,
     )
 
     if not (youtube or document or all_sources):
         raise typer.BadParameter("Indica --youtube, --document oppure --all")
-    from knowledge_rag.kgraph import with_alias_file
-
+    unknown = [k for k in kinds or [] if k not in SOURCE_KINDS]
+    if unknown:
+        raise typer.BadParameter(
+            f"Tipo sconosciuto: {', '.join(unknown)} (ammessi: {', '.join(SOURCE_KINDS)})"
+        )
     cfg, factory = settings(), session_factory()
     config = with_alias_file(load_config(cfg), cfg)
     with factory() as session:
@@ -138,44 +186,10 @@ def graph_build(
             graph_settings(config),
             document_ids=[uuid.UUID(d) for d in document or []] or None,
             youtube_ids=[parse_video_id(v) for v in youtube or []] or None,
+            kinds=kinds or None,
         )
-        if limit:
-            documents = documents[:limit]
-        if dry_run:
-            _echo_json(estimate(session, documents))
-            return
-        ids = [d.id for d in documents]
-    providers = Providers(cfg, factory)
-    if not providers.llm_enabled:
-        raise typer.BadParameter("Serve un LLM configurato (LLM_PROVIDER, LLM_MODEL)")
-    for document_id in ids:
-        try:
-            _echo_json(extract_document(factory, providers, config, document_id, force=force))
-        except BudgetExceeded as exc:
-            typer.echo(f"Tetto di spesa raggiunto: {exc}")
-            break
-        except Exception as exc:  # one document failing does not stop the others
-            typer.echo(f"{document_id}: errore {type(exc).__name__}: {exc}")
-    if areas:
-        typer.echo(f"Aree trovate: {compute_areas(factory, providers, config)}")
-
-
-def _scope(youtube, document, all_sources, limit):
-    from knowledge_rag.ingestion.youtube import parse_video_id
-    from knowledge_rag.kgraph import graph_settings, scope_documents, with_alias_file
-
-    if not (youtube or document or all_sources):
-        raise typer.BadParameter("Indica --youtube, --document oppure --all")
-    cfg, factory = settings(), session_factory()
-    config = with_alias_file(load_config(cfg), cfg)
-    with factory() as session:
-        documents = scope_documents(
-            session,
-            graph_settings(config),
-            document_ids=[uuid.UUID(d) for d in document or []] or None,
-            youtube_ids=[parse_video_id(v) for v in youtube or []] or None,
-        )
-    return cfg, factory, config, [d.id for d in (documents[:limit] if limit else documents)]
+        ids = [d.id for d in export_order(session, documents)]
+    return cfg, factory, config, ids
 
 
 @graph_app.command("pro-export")
@@ -183,14 +197,34 @@ def graph_pro_export(
     youtube: list[str] = typer.Option(None, help="Link o ID di video YouTube"),
     document: list[str] = typer.Option(None, help="document_id"),
     all_sources: bool = typer.Option(False, "--all", help="Tutte le fonti ufficiali"),
-    limit: int = typer.Option(0, help="Al massimo N documenti (0 = nessun limite)"),
+    tipo: list[str] = typer.Option(
+        None, help="Solo questo tipo di fonte: video, blog, pagina, biblioteca (ripetibile)"
+    ),
+    limit: int = typer.Option(
+        0, help="Al massimo N documenti da estrarre (già estratti e già in coda non contano)"
+    ),
+    max_chars: int = typer.Option(0, help="Salta i documenti con più caratteri (0 = nessuno)"),
+    min_chars: int = typer.Option(0, help="Salta i documenti con meno caratteri (0 = nessuno)"),
     force: bool = typer.Option(False, help="Anche i documenti già estratti"),
 ):
-    """Write the extraction tasks to data/graph_pro/tasks, for scripts/graph_pro.py (plan Pro)."""
+    """Write the extraction tasks to data/graph_pro/tasks, for scripts/graph_pro.py (plan Pro).
+
+    Order: videos, then blogs and pages, the library last; the newest first in each kind."""
     from knowledge_rag.kgraph import export_tasks
 
-    cfg, factory, config, ids = _scope(youtube, document, all_sources, limit)
-    _echo_json(export_tasks(factory, config, cfg.export_dir.parent / "graph_pro", ids, force))
+    cfg, factory, config, ids = _scope(youtube, document, all_sources, tipo)
+    _echo_json(
+        export_tasks(
+            factory,
+            config,
+            cfg.export_dir.parent / "graph_pro",
+            ids,
+            force,
+            limit=limit,
+            max_chars=max_chars,
+            min_chars=min_chars,
+        )
+    )
 
 
 @graph_app.command("pro-import")
@@ -208,6 +242,15 @@ def graph_pro_import(
     providers = Providers(cfg, factory)
     named = nomi and providers.llm_enabled
     typer.echo(f"Aree trovate: {compute_areas(factory, providers, config, name=named)}")
+
+
+@graph_app.command("togli-demo")
+def graph_drop_demo():
+    """Remove from the graph the extractions of the synthetic demo documents (demo:...)."""
+    from knowledge_rag.kgraph import drop_demo_extractions
+
+    with session_factory().begin() as session:
+        typer.echo(f"Estrazioni demo tolte dal grafo: {drop_demo_extractions(session)}")
 
 
 @graph_app.command("unisci")
@@ -247,15 +290,16 @@ def graph_areas(ricalcola: bool = typer.Option(False, help="Ricalcola e rinomina
 @graph_app.command("cerca")
 def graph_search(domanda: str, limite: int = 12):
     """What the graph knows about a problem: topics, advice and sources with the minute."""
-    from knowledge_rag.kgraph import related
+    from knowledge_rag.kgraph import related, with_alias_file
 
-    _, factory, index = services()
+    cfg, factory, index = services()
+    config = with_alias_file(load_config(cfg), cfg)
     with factory() as session:
         try:
             chunks = [uuid.UUID(c["chunk_id"]) for c in retrieve(session, index, domanda, limit=15)]
         except Exception:  # no Qdrant or embeddings: words of the question only
             chunks = []
-        _echo_json(related(session, domanda, chunks, limit=limite))
+        _echo_json(related(session, domanda, chunks, limit=limite, config=config))
 
 
 @graph_app.command("nodo")
@@ -291,10 +335,12 @@ def graph_area(nome: str):
 @graph_app.command("consigli")
 def graph_advice(testo: str = typer.Option(None), area: str = typer.Option(None)):
     """Practical advice extracted from the sources, with quote and minute."""
-    from knowledge_rag.kgraph import advice_list
+    from knowledge_rag.kgraph import advice_answer, with_alias_file
 
+    cfg = settings()
+    config = with_alias_file(load_config(cfg), cfg)
     with session_factory()() as session:
-        _echo_json(advice_list(session, testo, area))
+        _echo_json(advice_answer(session, testo, area, config=config))
 
 
 @graph_app.command("stato")

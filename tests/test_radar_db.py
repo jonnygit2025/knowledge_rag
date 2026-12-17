@@ -360,6 +360,80 @@ def test_thinking_and_effort_are_sent_only_when_configured(factory, cfg):
     assert requests[1]["output_config"] == {"effort": "low"}
 
 
+def test_thinking_of_one_call(factory, cfg):
+    """thinking=None (default) keeps ANTHROPIC_THINKING, so the request and its cache key are
+    the same as before; thinking="" sends no thinking field (claude-sonnet-5-5 rejects
+    "disabled"); any other value is sent instead of ANTHROPIC_THINKING."""
+    from knowledge_rag.processing import fingerprint
+
+    requests = []
+    tuned = anthropic_cfg(cfg, anthropic_thinking="disabled", anthropic_effort="low")
+    with httpx.Client(transport=httpx.MockTransport(anthropic_handler(requests))) as client:
+        providers = Providers(tuned, factory, client)
+        providers.anthropic("claude-haiku-5-5", "s", "a")
+        # The same request: from the cache, whichever way it is asked.
+        providers.anthropic("claude-haiku-5-5", "s", "a", thinking=None)
+        providers.complete("s", "a")
+        providers.complete("s", "a", thinking=None)
+        assert len(requests) == 1
+        providers.anthropic("claude-sonnet-5-5", "s", "b", thinking="")
+        providers.complete("s", "c", model="claude-sonnet-5-5", thinking="")
+        providers.complete("s", "d", thinking="adaptive")
+        plain = Providers(anthropic_cfg(cfg), factory, client)
+        plain.complete("s", "e", thinking=None)
+    today = {
+        "model": "claude-haiku-5-5",
+        "max_tokens": 800,
+        "system": "s",
+        "messages": [{"role": "user", "content": "a"}],
+        "thinking": {"type": "disabled"},
+        "output_config": {"effort": "low"},
+    }
+    assert requests[0] == today
+    for request in requests[1:3]:
+        assert "thinking" not in request and request["model"] == "claude-sonnet-5-5"
+        assert request["output_config"] == {"effort": "low"}  # effort is not touched
+    assert requests[3]["thinking"] == {"type": "adaptive"}
+    assert "thinking" not in requests[4] and "output_config" not in requests[4]
+    with factory() as session:
+        keys = set(session.scalars(select(ProviderCall.cache_key)))
+    assert len(keys) == 5
+    assert fingerprint(["anthropic", "chat", "claude-haiku-5-5", today]) in keys
+
+
+def test_openai_compatible_calls_ignore_thinking(factory, cfg):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+            },
+        )
+
+    openai = cfg.model_copy(
+        update={
+            "llm_provider": "openai-compatible",
+            "llm_model": "claude-haiku-5-5",  # any model with a price
+            "provider_api_key": pydantic.SecretStr("test-key"),
+            "anthropic_thinking": "disabled",
+            "monthly_budget_eur": 1.0,
+        }
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert Providers(openai, factory, client).complete("s", "u", thinking="") == "ok"
+    assert requests == [
+        {
+            "model": "claude-haiku-5-5",
+            "max_tokens": 800,
+            "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+        }
+    ]
+
+
 def test_monthly_budget_stops_enrichment_without_losing_items(factory, cfg):
     cfg = anthropic_cfg(cfg, monthly_budget_eur=0.000001)
     seed_items(factory, cfg, ["Agent one"])
@@ -391,6 +465,49 @@ def test_retryable_provider_error_keeps_item_queued(factory, cfg):
     requests = []
     with httpx.Client(transport=httpx.MockTransport(anthropic_handler(requests))) as client:
         assert enrich_pending(factory, cfg, Providers(cfg, factory, client), {})["enriched"] == 1
+
+
+@pytest.mark.parametrize(
+    "status, state",
+    [
+        (400, "retryable"),
+        (401, "retryable"),
+        (403, "retryable"),
+        (404, "retryable"),
+        (413, "failed"),
+        (422, "failed"),
+    ],
+)
+def test_refused_request_is_released_other_http_errors_stay_failed(factory, cfg, status, state):
+    """400/401/403/404 refuse the request itself: not processed, not billed, so the call is
+    released like a retryable one (cost 0) and sent again later; the error still goes up as
+    ProviderHTTPError. Any other non-retryable status keeps the estimate and blocks the
+    request until reviewed."""
+    from knowledge_rag.providers import ProviderCallFailed, ProviderHTTPError
+
+    cfg = anthropic_cfg(cfg)
+    sent = []
+
+    def handler(request):
+        sent.append(1)
+        return httpx.Response(status, json={"error": {"type": "invalid_request_error"}})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        providers = Providers(cfg, factory, client)
+        with pytest.raises(ProviderHTTPError) as raised:
+            providers.complete("s", "u")
+        assert raised.value.status_code == status
+        assert raised.value.request_error is (state == "retryable")
+        with factory() as session:
+            call = session.scalar(select(ProviderCall))
+            assert call.state == state and (call.cost_eur == 0) is (state == "retryable")
+        if state == "retryable":
+            with pytest.raises(ProviderHTTPError):
+                providers.complete("s", "u")  # sent again
+        else:
+            with pytest.raises(ProviderCallFailed):
+                providers.complete("s", "u")  # not sent
+    assert len(sent) == (2 if state == "retryable" else 1)
 
 
 class FakeMetadata:
